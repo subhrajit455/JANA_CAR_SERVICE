@@ -1,0 +1,277 @@
+export type UserRole = 'customer' | 'driver' | 'admin';
+export type DriverStatus = 'pending' | 'approved' | 'rejected' | 'deactivated';
+export type TripType = 'single' | 'round' | 'hourly';
+export type MarkupType = 'fixed' | 'percentage';
+
+export type BookingStatus =
+  | 'PENDING_PAYMENT'
+  | 'CONFIRMED'
+  | 'ACCEPTED'
+  | 'STARTED'
+  | 'ENDED'
+  | 'PAID'
+  | 'SETTLED'
+  | 'CANCELLED'
+  | 'REJECTED'
+  | 'REFUNDED';
+
+export interface User {
+  _id: string;
+  name: string;
+  email: string;
+  phone: string;
+  role: UserRole;
+  isBlocked: boolean;
+  mustChangePassword?: boolean;
+  createdAt?: string;
+}
+
+export interface DriverProfile {
+  _id: string;
+  userId: string | User;
+  dob: string;
+  photoPath: string;
+  aadhaarMasked: string;
+  panMasked: string;
+  licenceNumber: string;
+  licenceExpiry: string;
+  documents: {
+    aadhaarDocPath: string;
+    panDocPath: string;
+    licenceDocPath: string;
+  };
+  address: {
+    house: string;
+    street: string;
+    area: string;
+    city: string;
+    district: string;
+    state: string;
+    pinCode: string;
+  };
+  location: {
+    type: 'Point';
+    coordinates: [number, number];
+  };
+  upiId: string;
+  singleTripChargePaise: number;
+  roundTripChargePaise: number;
+  registrationStep?: number;
+  status: DriverStatus;
+  rejectionReason?: string;
+  isOnline: boolean;
+  ratingAvg: number;
+  ratingCount: number;
+}
+
+export interface Car {
+  _id: string;
+  customerId: string;
+  make: string;
+  modelName: string;
+  registrationNumber: string;
+  fuel: 'petrol' | 'diesel' | 'cng' | 'electric' | 'hybrid';
+  transmission: 'manual' | 'automatic';
+  photoPath?: string;
+}
+
+export interface SavedPlace {
+  _id: string;
+  customerId: string;
+  label: string;
+  address: string;
+  location: { type: 'Point'; coordinates: [number, number] };
+}
+
+export interface NearbyDriver {
+  driverId: string;
+  name: string;
+  photoPath: string;
+  ratingAvg: number;
+  ratingCount: number;
+  distanceKm: number;
+  tripType: TripType;
+  billedHours: number;
+  totalPaise: number;
+  advancePaise: number;
+  balancePaise: number;
+  licenceVerified: boolean;
+  area: string;
+  city: string;
+}
+
+export interface Payment {
+  _id: string;
+  bookingId:
+    | string
+    | {
+        _id: string;
+        bookingCode: string;
+        status: string;
+        tripType?: string;
+        pickupAddress?: string;
+        dropAddress?: string;
+        startTime?: string;
+        totalPaise?: number;
+        advancePaise?: number;
+        balancePaise?: number;
+      };
+  customerId: string | User;
+  type: 'advance' | 'balance' | 'refund';
+  mode: 'razorpay' | 'mock' | 'upi_qr' | 'cash';
+  amountPaise: number;
+  providerOrderId?: string;
+  providerPaymentId?: string;
+  providerRefundId?: string;
+  webhookEventId?: string;
+  upiId?: string;
+  transactionRef: string;
+  status: 'pending' | 'paid' | 'failed' | 'refund_pending' | 'refunded';
+  failureReason?: string;
+  verifiedBy?: { _id: string; name: string };
+  verifiedAt?: string;
+  refundMarkedBy?: { _id: string; name: string };
+  refundMarkedAt?: string;
+  createdAt: string;
+}
+
+export interface Booking {
+  _id: string;
+  bookingCode: string;
+  customerId: string | User;
+  driverId: string | User;
+  driverUpiId?: string;
+  driver?: {
+    _id: string;
+    name: string;
+    photoPath?: string;
+    ratingAvg: number;
+    ratingCount: number;
+    licenceVerified: boolean;
+    phone?: string;
+    licenceExpiry?: string;
+    upiId?: string;
+    liveLocation?: { type: 'Point'; coordinates: [number, number] };
+  };
+  carId: Car;
+  tripType: TripType;
+  pickupAddress: string;
+  pickupLocation: { type: 'Point'; coordinates: [number, number] };
+  dropAddress: string;
+  dropLocation: { type: 'Point'; coordinates: [number, number] };
+  startTime: string;
+  expectedHours: number;
+  expectedEndTime: string;
+  actualStartTime?: string;
+  actualEndTime?: string;
+  bookedHours: number;
+  driverChargePaise: number;
+  markupPaise?: number;
+  totalPaise: number;
+  advancePercent: number;
+  advancePaise: number;
+  extraHourRatePaise: number;
+  extraHours: number;
+  extraChargePaise: number;
+  balancePaise: number;
+  amountDuePaise?: number;
+  balanceMode?: 'qr' | 'cash';
+  status: BookingStatus;
+  otpCode?: string;
+  responseDeadlineAt?: string;
+  razorpayOrderId?: string;
+  refundAmountPaise: number;
+  liveLocation?: { type: 'Point'; coordinates: [number, number] };
+  liveLocationUpdatedAt?: string;
+  rejectionReason?: string;
+  cancellationReason?: string;
+  payments?: Payment[];
+  review?: { _id: string; rating: number; comment?: string } | null;
+  createdAt: string;
+}
+
+export interface LedgerEntry {
+  _id: string;
+  driverId: string;
+  bookingId?: { _id: string; bookingCode: string; tripType?: string; status?: string } | string;
+  advancePaise: number;
+  markupPaise: number;
+  driverChargePaise: number;
+  extraChargePaise: number;
+  amountDuePaise: number;
+  settled: boolean;
+  settlementId?: string;
+  description: string;
+  createdAt: string;
+}
+
+export interface Settlement {
+  _id: string;
+  driverId: string | User;
+  direction: 'admin_to_driver' | 'driver_to_admin';
+  amountPaise: number;
+  mode: 'upi' | 'bank_transfer' | 'cash' | 'adjustment';
+  reference: string;
+  settledDate: string;
+  note?: string;
+  createdBy?: { _id: string; name: string };
+  ledgerIds?: Array<{
+    _id: string;
+    bookingId?: { _id: string; bookingCode: string; tripType?: string } | string;
+    amountDuePaise: number;
+    driverChargePaise: number;
+    advancePaise: number;
+    markupPaise: number;
+    description: string;
+  }>;
+  createdAt: string;
+}
+
+export interface TermsDoc {
+  _id: string;
+  audience: 'customer' | 'driver';
+  version: number;
+  title: string;
+  content: string;
+  isActive: boolean;
+  publishedAt: string;
+}
+
+export interface AppNotification {
+  _id: string;
+  title: string;
+  message: string;
+  type: string;
+  bookingId?: string;
+  isRead: boolean;
+  createdAt: string;
+}
+
+export interface PlatformSettings {
+  markupType: MarkupType;
+  markupValue: number;
+  hourlyRatePaise: number;
+  minimumHours: number;
+  extraHourRatePaise: number;
+  advancePercent: number;
+  driverResponseMinutes: number;
+  freeCancelHoursBeforePickup: number;
+  searchRadiusKm: number;
+  adminUpiId: string;
+  adminUpiName: string;
+}
+
+export interface DashboardStats {
+  totalBookings: number;
+  pendingApprovals: number;
+  failedPayments: number;
+  grossCollectionPaise: number;
+  platformMarkupPaise: number;
+  netSettlementDuePaise: number;
+  activeDrivers: number;
+  totalDrivers: number;
+  totalCustomers: number;
+  bookingsByStatus: Array<{ status: string; count: number }>;
+  dailyRevenue: Array<{ date: string; grossPaise: number; markupPaise: number }>;
+  monthlyRevenue: Array<{ month: string; grossPaise: number; markupPaise: number }>;
+}

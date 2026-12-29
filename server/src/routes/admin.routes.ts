@@ -1,0 +1,86 @@
+import { Router } from 'express';
+import * as adminController from '../controllers/admin.controller.js';
+import { authenticate, requireRole } from '../middlewares/auth.middleware.js';
+import { validateBody } from '../middlewares/validate.middleware.js';
+import { asyncHandler } from '../utils/async-handler.util.js';
+import {
+  adminBroadcastSchema,
+  adminCreateDriverSchema,
+  adminPublishTermsSchema,
+  adminRejectDriverSchema,
+  adminSettlementSchema,
+  adminUpdateDriverSchema,
+  adminUpdateSettingsSchema,
+} from '../validators/admin.validator.js';
+
+const router = Router();
+
+router.use(authenticate, requireRole('admin'));
+
+router.get('/dashboard', asyncHandler(adminController.getDashboard));
+
+router.get('/drivers', asyncHandler(adminController.listDrivers));
+router.get('/drivers/:driverId', asyncHandler(adminController.getDriverDetails));
+router.patch(
+  '/drivers/:driverId',
+  validateBody(adminUpdateDriverSchema),
+  asyncHandler(adminController.updateDriver),
+);
+router.post(
+  '/drivers',
+  validateBody(adminCreateDriverSchema),
+  asyncHandler(adminController.createDriver),
+);
+router.post('/drivers/:driverId/approve', asyncHandler(adminController.approveDriver));
+router.post(
+  '/drivers/:driverId/reject',
+  validateBody(adminRejectDriverSchema),
+  asyncHandler(adminController.rejectDriver),
+);
+router.post('/drivers/:driverId/activate', asyncHandler(adminController.activateDriver));
+router.post('/drivers/:driverId/deactivate', asyncHandler(adminController.deactivateDriver));
+router.get('/drivers/:driverId/ledger', asyncHandler(adminController.getDriverLedger));
+
+router.get('/customers', asyncHandler(adminController.listCustomers));
+router.get('/customers/:customerId', asyncHandler(adminController.getCustomerDetails));
+router.post('/customers/:customerId/block', asyncHandler(adminController.blockCustomer));
+router.post('/customers/:customerId/unblock', asyncHandler(adminController.unblockCustomer));
+
+router.get('/bookings', asyncHandler(adminController.listBookings));
+router.get('/payments', asyncHandler(adminController.listPayments));
+
+router.get('/settlements', asyncHandler(adminController.listSettlements));
+router.post(
+  '/settlements',
+  validateBody(adminSettlementSchema),
+  asyncHandler(adminController.recordSettlement),
+);
+
+router.get('/settings', asyncHandler(adminController.getSettings));
+router.patch(
+  '/settings',
+  validateBody(adminUpdateSettingsSchema),
+  asyncHandler(adminController.updateSettings),
+);
+
+router.get('/terms', asyncHandler(adminController.listTerms));
+router.post(
+  '/terms',
+  validateBody(adminPublishTermsSchema),
+  asyncHandler(adminController.publishTerms),
+);
+
+router.post(
+  '/broadcast',
+  validateBody(adminBroadcastSchema),
+  asyncHandler(adminController.broadcastNotice),
+);
+
+router.get('/reports/bookings', asyncHandler(adminController.exportBookingsReport));
+router.get('/reports/payments', asyncHandler(adminController.exportPaymentsReport));
+router.get('/reports/settlements', asyncHandler(adminController.exportSettlementsReport));
+
+router.get('/audit-logs', asyncHandler(adminController.listAuditLogs));
+router.get('/whatsapp-logs', asyncHandler(adminController.listWhatsAppLogs));
+
+export default router;

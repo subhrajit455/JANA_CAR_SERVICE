@@ -1,0 +1,323 @@
+import { BOOKING_BUFFER_MINUTES, type TripType } from '../constants/enums.js';
+import { BookingModel } from '../models/booking.model.js';
+import { CarModel } from '../models/car.model.js';
+import { CustomerProfileModel } from '../models/customer-profile.model.js';
+import { DriverProfileModel } from '../models/driver-profile.model.js';
+import { SavedPlaceModel } from '../models/saved-place.model.js';
+import { UserModel } from '../models/user.model.js';
+import { calculateTripPricing } from '../utils/fare.util.js';
+import { AppError } from '../utils/response.util.js';
+import { getPlatformSettings } from './settings.service.js';
+
+export async function getCustomerOwnProfile(userId: string) {
+  const [user, profile, cars, savedPlaces] = await Promise.all([
+    UserModel.findById(userId).lean(),
+    CustomerProfileModel.findOne({ userId }).lean(),
+    CarModel.find({ customerId: userId }).sort({ createdAt: -1 }).lean(),
+    SavedPlaceModel.find({ customerId: userId }).sort({ createdAt: -1 }).lean(),
+  ]);
+  if (!user) throw new AppError('Customer not found', 404, 'NOT_FOUND');
+  return { user, profile, cars, savedPlaces };
+}
+
+export async function updateCustomerProfile(
+  userId: string,
+  input: {
+    name?: string;
+    phone?: string;
+    defaultAddress?: string;
+    lat?: number;
+    lng?: number;
+  },
+) {
+  const user = await UserModel.findById(userId);
+  if (!user) throw new AppError('Customer not found', 404, 'NOT_FOUND');
+
+  if (input.name) user.name = input.name;
+  if (input.phone && input.phone !== user.phone) {
+    const exists = await UserModel.findOne({ phone: input.phone, _id: { $ne: userId } }).lean();
+    if (exists) throw new AppError('Phone number already in use', 409, 'DUPLICATE_PHONE');
+    user.phone = input.phone;
+  }
+  await user.save();
+
+  const profileUpdate: Record<string, unknown> = {};
+  if (input.defaultAddress !== undefined) profileUpdate.defaultAddress = input.defaultAddress;
+  if (input.lat !== undefined && input.lng !== undefined) {
+    profileUpdate.defaultLocation = { type: 'Point', coordinates: [input.lng, input.lat] };
+  }
+
+  const profile = await CustomerProfileModel.findOneAndUpdate(
+    { userId },
+    { $set: profileUpdate },
+    { new: true, upsert: true },
+  ).lean();
+
+  return { user, profile };
+}
+
+export async function listCustomerCars(customerId: string) {
+  return CarModel.find({ customerId }).sort({ createdAt: -1 }).lean();
+}
+
+export async function createCustomerCar(
+  customerId: string,
+  input: {
+    make: string;
+    modelName: string;
+    registrationNumber: string;
+    fuel: string;
+    transmission: string;
+    photoPath?: string;
+  },
+) {
+  return CarModel.create({
+    customerId,
+    make: input.make,
+    modelName: input.modelName,
+    registrationNumber: input.registrationNumber.toUpperCase(),
+    fuel: input.fuel,
+    transmission: input.transmission,
+    photoPath: input.photoPath,
+  });
+}
+
+export async function updateCustomerCar(
+  customerId: string,
+  carId: string,
+  input: {
+    make: string;
+    modelName: string;
+    registrationNumber: string;
+    fuel: string;
+    transmission: string;
+    photoPath?: string;
+  },
+) {
+  const car = await CarModel.findOneAndUpdate(
+    { _id: carId, customerId },
+    {
+      make: input.make,
+      modelName: input.modelName,
+      registrationNumber: input.registrationNumber.toUpperCase(),
+      fuel: input.fuel,
+      transmission: input.transmission,
+      ...(input.photoPath ? { photoPath: input.photoPath } : {}),
+    },
+    { new: true },
+  );
+  if (!car) throw new AppError('Car not found', 404, 'NOT_FOUND');
+  return car;
+}
+
+export async function deleteCustomerCar(customerId: string, carId: string) {
+  const activeBooking = await BookingModel.findOne({
+    carId,
+    status: { $in: ['PENDING_PAYMENT', 'CONFIRMED', 'ACCEPTED', 'STARTED', 'ENDED'] },
+  }).lean();
+  if (activeBooking) {
+    throw new AppError('Cannot delete car with an active booking', 400, 'CAR_IN_USE');
+  }
+
+  const deleted = await CarModel.findOneAndDelete({ _id: carId, customerId });
+  if (!deleted) throw new AppError('Car not found', 404, 'NOT_FOUND');
+}
+
+export async function listSavedPlaces(customerId: string) {
+  return SavedPlaceModel.find({ customerId }).sort({ createdAt: -1 }).lean();
+}
+
+export async function createSavedPlace(
+  customerId: string,
+  input: { label: string; address: string; lat: number; lng: number },
+) {
+  return SavedPlaceModel.create({
+    customerId,
+    label: input.label,
+    address: input.address,
+    location: { type: 'Point', coordinates: [input.lng, input.lat] },
+  });
+}
+
+export async function deleteSavedPlace(customerId: string, placeId: string) {
+  const deleted = await SavedPlaceModel.findOneAndDelete({ _id: placeId, customerId });
+  if (!deleted) throw new AppError('Saved place not found', 404, 'NOT_FOUND');
+}
+
+export interface NearbyDriverResult {
+  driverId: string;
+  name: string;
+  photoPath: string;
+  ratingAvg: number;
+  ratingCount: number;
+  distanceKm: number;
+  tripType: TripType;
+  billedHours: number;
+  totalPaise: number;
+  advancePaise: number;
+  balancePaise: number;
+  licenceVerified: boolean;
+  area: string;
+  city: string;
+}
+
+export async function searchNearbyDrivers(params: {
+  lat: number;
+  lng: number;
+  tripType: TripType;
+  startTime: string;
+  expectedHours: number;
+  sortBy: 'nearest' | 'cheapest' | 'best_match';
+  maxTotalRupees?: number;
+  maxDistanceKm?: number;
+  minRating?: number;
+}): Promise<NearbyDriverResult[]> {
+  const settings = await getPlatformSettings();
+  const radiusKm = params.maxDistanceKm
+    ? Math.min(params.maxDistanceKm, settings.searchRadiusKm)
+    : settings.searchRadiusKm;
+  const maxDistanceMeters = radiusKm * 1000;
+
+  const requestedStart = new Date(params.startTime);
+  if (Number.isNaN(requestedStart.getTime())) {
+    throw new AppError('Invalid startTime', 400, 'INVALID_DATE');
+  }
+
+  const windowHours =
+    params.tripType === 'single' ? 2 : params.tripType === 'round' ? 4 : params.expectedHours;
+  const requestedEnd = new Date(requestedStart.getTime() + windowHours * 60 * 60 * 1000);
+  const bufferMs = BOOKING_BUFFER_MINUTES * 60 * 1000;
+  const windowStartWithBuffer = new Date(requestedStart.getTime() - bufferMs);
+  const windowEndWithBuffer = new Date(requestedEnd.getTime() + bufferMs);
+
+  const nearby = await DriverProfileModel.aggregate<{
+    userId: unknown;
+    photoPath: string;
+    singleTripChargePaise: number;
+    roundTripChargePaise: number;
+    ratingAvg: number;
+    ratingCount: number;
+    distanceMeters: number;
+    address: { area: string; city: string };
+    user: { _id: unknown; name: string; isBlocked: boolean };
+  }>([
+    {
+      $geoNear: {
+        near: { type: 'Point', coordinates: [params.lng, params.lat] },
+        distanceField: 'distanceMeters',
+        maxDistance: maxDistanceMeters,
+        spherical: true,
+        query: {
+          status: 'approved',
+          isOnline: true,
+          licenceExpiry: { $gt: new Date() },
+        },
+      },
+    },
+    {
+      $lookup: {
+        from: 'users',
+        localField: 'userId',
+        foreignField: '_id',
+        as: 'user',
+      },
+    },
+    { $unwind: '$user' },
+    { $match: { 'user.isBlocked': false } },
+    {
+      $project: {
+        userId: 1,
+        photoPath: 1,
+        singleTripChargePaise: 1,
+        roundTripChargePaise: 1,
+        ratingAvg: 1,
+        ratingCount: 1,
+        distanceMeters: 1,
+        'address.area': 1,
+        'address.city': 1,
+        'user._id': 1,
+        'user.name': 1,
+        'user.isBlocked': 1,
+      },
+    },
+  ]);
+
+  if (nearby.length === 0) return [];
+
+  const driverIds = nearby.map((d) => d.userId);
+  const overlapping = await BookingModel.find({
+    driverId: { $in: driverIds },
+    status: { $in: ['CONFIRMED', 'ACCEPTED', 'STARTED', 'ENDED'] },
+    startTime: { $lt: windowEndWithBuffer },
+    expectedEndTime: { $gt: windowStartWithBuffer },
+  })
+    .select('driverId')
+    .lean();
+
+  const busyDriverIds = new Set(overlapping.map((b) => String(b.driverId)));
+
+  let available: NearbyDriverResult[] = nearby
+    .filter((d) => !busyDriverIds.has(String(d.userId)))
+    .map((d) => {
+      const pricing = calculateTripPricing({
+        tripType: params.tripType,
+        singleTripChargePaise: d.singleTripChargePaise,
+        roundTripChargePaise: d.roundTripChargePaise,
+        hourlyRatePaise: settings.hourlyRatePaise,
+        minimumHours: settings.minimumHours,
+        hours: params.expectedHours,
+        markupType: settings.markupType,
+        markupValue: settings.markupValue,
+        advancePercent: settings.advancePercent,
+      });
+
+      return {
+        driverId: String(d.userId),
+        name: d.user.name,
+        photoPath: d.photoPath,
+        ratingAvg: d.ratingAvg,
+        ratingCount: d.ratingCount,
+        distanceKm: Number((d.distanceMeters / 1000).toFixed(2)),
+        tripType: params.tripType,
+        billedHours: pricing.billedHours,
+        totalPaise: pricing.totalPaise,
+        advancePaise: pricing.advancePaise,
+        balancePaise: pricing.balancePaise,
+        licenceVerified: true,
+        area: d.address.area,
+        city: d.address.city,
+      };
+    });
+
+  if (params.maxTotalRupees !== undefined) {
+    const maxPaise = params.maxTotalRupees * 100;
+    available = available.filter((d) => d.totalPaise <= maxPaise);
+  }
+  if (params.minRating !== undefined) {
+    available = available.filter((d) => d.ratingAvg >= params.minRating!);
+  }
+
+  if (available.length <= 1) return available;
+
+  if (params.sortBy === 'nearest') {
+    available.sort((a, b) => a.distanceKm - b.distanceKm);
+  } else if (params.sortBy === 'cheapest') {
+    available.sort((a, b) => a.totalPaise - b.totalPaise);
+  } else {
+    const minDist = Math.min(...available.map((d) => d.distanceKm));
+    const maxDist = Math.max(...available.map((d) => d.distanceKm));
+    const minPrice = Math.min(...available.map((d) => d.totalPaise));
+    const maxPrice = Math.max(...available.map((d) => d.totalPaise));
+
+    const score = (d: NearbyDriverResult) => {
+      const normDist = maxDist === minDist ? 0 : (d.distanceKm - minDist) / (maxDist - minDist);
+      const normPrice =
+        maxPrice === minPrice ? 0 : (d.totalPaise - minPrice) / (maxPrice - minPrice);
+      return 0.5 * normPrice + 0.5 * normDist;
+    };
+
+    available.sort((a, b) => score(a) - score(b));
+  }
+
+  return available;
+}
