@@ -1,5 +1,11 @@
 import type { Request, Response } from 'express';
-import type { SettlementDirection, SettlementMode, TermsAudience } from '../constants/enums.js';
+import type {
+  BalancePaymentMode,
+  BookingStatus,
+  SettlementDirection,
+  SettlementMode,
+  TermsAudience,
+} from '../constants/enums.js';
 import * as adminService from '../services/admin.service.js';
 import * as ledgerService from '../services/ledger.service.js';
 import * as settingsService from '../services/settings.service.js';
@@ -110,6 +116,47 @@ export async function listBookings(req: Request, res: Response): Promise<Respons
     to: typeof req.query.to === 'string' ? req.query.to : undefined,
   });
   return sendSuccess(res, bookings);
+}
+
+export async function getBookingDetails(req: Request, res: Response): Promise<Response> {
+  const details = await adminService.getBookingDetailsForAdmin(String(req.params.bookingId));
+  return sendSuccess(res, details);
+}
+
+export async function updateBookingStatus(req: Request, res: Response): Promise<Response> {
+  const { status, reason, balanceMode } = req.body as {
+    status: BookingStatus;
+    reason?: string;
+    balanceMode?: BalancePaymentMode;
+  };
+  const updated = await adminService.updateBookingStatusByAdmin({
+    adminId: req.user!.userId,
+    bookingId: String(req.params.bookingId),
+    status,
+    reason,
+    balanceMode,
+  });
+  return sendSuccess(res, updated);
+}
+
+export async function cancelBooking(req: Request, res: Response): Promise<Response> {
+  const { reason } = req.body as { reason: string };
+  const booking = await adminService.cancelBookingByAdmin(
+    req.user!.userId,
+    String(req.params.bookingId),
+    reason,
+  );
+  return sendSuccess(res, booking);
+}
+
+export async function getBookingPayments(req: Request, res: Response): Promise<Response> {
+  const payments = await adminService.getBookingPaymentsForAdmin(String(req.params.bookingId));
+  return sendSuccess(res, payments);
+}
+
+export async function getBookingLedger(req: Request, res: Response): Promise<Response> {
+  const ledger = await adminService.getBookingLedgerForAdmin(String(req.params.bookingId));
+  return sendSuccess(res, ledger);
 }
 
 export async function listPayments(req: Request, res: Response): Promise<Response> {

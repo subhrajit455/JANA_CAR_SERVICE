@@ -5,10 +5,12 @@ import { validateBody } from '../middlewares/validate.middleware.js';
 import { asyncHandler } from '../utils/async-handler.util.js';
 import {
   adminBroadcastSchema,
+  adminCancelBookingSchema,
   adminCreateDriverSchema,
   adminPublishTermsSchema,
   adminRejectDriverSchema,
   adminSettlementSchema,
+  adminUpdateBookingStatusSchema,
   adminUpdateDriverSchema,
   adminUpdateSettingsSchema,
 } from '../validators/admin.validator.js';
@@ -47,6 +49,19 @@ router.post('/customers/:customerId/block', asyncHandler(adminController.blockCu
 router.post('/customers/:customerId/unblock', asyncHandler(adminController.unblockCustomer));
 
 router.get('/bookings', asyncHandler(adminController.listBookings));
+router.get('/bookings/:bookingId', asyncHandler(adminController.getBookingDetails));
+router.patch(
+  '/bookings/:bookingId/status',
+  validateBody(adminUpdateBookingStatusSchema),
+  asyncHandler(adminController.updateBookingStatus),
+);
+router.post(
+  '/bookings/:bookingId/cancel',
+  validateBody(adminCancelBookingSchema),
+  asyncHandler(adminController.cancelBooking),
+);
+router.get('/bookings/:bookingId/payments', asyncHandler(adminController.getBookingPayments));
+router.get('/bookings/:bookingId/ledger', asyncHandler(adminController.getBookingLedger));
 router.get('/payments', asyncHandler(adminController.listPayments));
 
 router.get('/settlements', asyncHandler(adminController.listSettlements));
