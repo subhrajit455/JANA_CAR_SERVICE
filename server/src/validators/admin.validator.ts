@@ -2,6 +2,7 @@ import { z } from 'zod';
 import {
   BALANCE_PAYMENT_MODES,
   BOOKING_STATUSES,
+  DOCUMENT_VERIFICATION_STATUSES,
   MARKUP_TYPES,
   SETTLEMENT_DIRECTIONS,
   SETTLEMENT_MODES,
@@ -97,3 +98,19 @@ export const adminUpdateBookingStatusSchema = z
 export const adminCancelBookingSchema = z.object({
   reason: z.string().trim().min(3, 'Cancellation reason is required'),
 });
+
+export const adminUpdateDocumentStatusSchema = z
+  .object({
+    status: z.enum(DOCUMENT_VERIFICATION_STATUSES),
+    rejectionReason: z.string().trim().min(3, 'Rejection reason must be at least 3 characters').optional(),
+    reason: z.string().trim().min(3, 'Reason must be at least 3 characters').optional(),
+  })
+  .superRefine((val, ctx) => {
+    if (val.status === 'rejected' && !val.rejectionReason && !val.reason) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['rejectionReason'],
+        message: 'Rejection reason is required when marking a document as rejected',
+      });
+    }
+  });

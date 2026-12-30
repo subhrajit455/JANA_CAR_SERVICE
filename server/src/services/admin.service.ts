@@ -1,12 +1,18 @@
 import bcrypt from 'bcryptjs';
 import crypto from 'node:crypto';
 import mongoose from 'mongoose';
-import type { BalancePaymentMode, BookingStatus } from '../constants/enums.js';
+import {
+  DRIVER_DOCUMENT_KEYS,
+  type BalancePaymentMode,
+  type BookingStatus,
+  type DocumentVerificationStatus,
+  type DriverDocumentKey,
+} from '../constants/enums.js';
 import { AuditLogModel } from '../models/audit-log.model.js';
 import { BookingModel } from '../models/booking.model.js';
 import { CarModel } from '../models/car.model.js';
 import { CustomerProfileModel } from '../models/customer-profile.model.js';
-import { DriverProfileModel } from '../models/driver-profile.model.js';
+import { DriverProfileModel, type IDriverProfile } from '../models/driver-profile.model.js';
 import { LedgerEntryModel } from '../models/ledger-entry.model.js';
 import { PaymentModel } from '../models/payment.model.js';
 import { ReviewModel } from '../models/review.model.js';
@@ -964,6 +970,130 @@ export async function updateBookingStatusByAdmin(params: {
   );
 }
 
+function summarizePayments(
+  payments: Array<{ type: string; status: string; amountPaise: number }>,
+) {
+  let advancePaidPaise = 0;
+  let balancePaidPaise = 0;
+  let refundedPaise = 0;
+  let refundPendingPaise = 0;
+
+  for (const p of payments) {
+    if (p.type === 'advance' && p.status === 'paid') advancePaidPaise += p.amountPaise;
+    else if (p.type === 'balance' && p.status === 'paid') balancePaidPaise += p.amountPaise;
+    else if (p.type === 'refund' && p.status === 'refunded') refundedPaise += p.amountPaise;
+    else if (p.status === 'refund_pending') refundPendingPaise += p.amountPaise;
+  }
+
+  return {
+    advancePaidPaise,
+    balancePaidPaise,
+    refundedPaise,
+    refundPendingPaise,
+    netCollectedPaise: Math.max(0, advancePaidPaise + balancePaidPaise - refundedPaise),
+  };
+}
+
+function buildDateRange(from?: string, to?: string): Record<string, Date> | undefined {
+  if (!from && !to) return undefined;
+  const range: Record<string, Date> = {};
+  if (from) range.$gte = new Date(from);
+  if (to) {
+    const end = new Date(to);
+    end.setHours(23, 59, 59, 999);
+    range.$lte = end;
+  }
+  return range;
+}
+
+async function ensureDriverExists(driverId: string) {
+  const [user, profile] = await Promise.all([
+    UserModel.findOne({ _id: driverId, role: 'driver' }).lean(),
+    DriverProfileModel.findOne({ userId: driverId }).lean(),
+  ]);
+  if (!user || !profile) {
+    throw new AppError('Driver not found', 404, 'NOT_FOUND');
+  }
+  return { user, profile };
+}
+
+const DOCUMENT_LABELS: Record<DriverDocumentKey, string> = {
+  aadhaar: 'Aadhaar Card',
+  pan: 'PAN Card',
+  licence: 'Driving Licence',
+  photo: 'Profile Photo',
+};
+
+function getDocumentFilename(
+  profile: Pick<IDriverProfile, 'photoPath' | 'documents'>,
+  key: DriverDocumentKey,
+): string {
+  switch (key) {
+    case 'aadhaar':
+      return profile.documents.aadhaarDocPath;
+    case 'pan':
+      return profile.documents.panDocPath;
+    case 'licence':
+      return profile.documents.licenceDocPath;
+    case 'photo':
+      return profile.photoPath;
+  }
+}
+
+function getDocumentMeta(
+  profile: Pick<IDriverProfile, 'aadhaarMasked' | 'panMasked' | 'licenceNumber' | 'licenceExpiry'>,
+  key: DriverDocumentKey,
+): Record<string, unknown> {
+  switch (key) {
+    case 'aadhaar':
+      return { aadhaarMasked: profile.aadhaarMasked };
+    case 'pan':
+      return { panMasked: profile.panMasked };
+    case 'licence':
+      return {
+        licenceNumber: profile.licenceNumber,
+        licenceExpiry: profile.licenceExpiry,
+      };
+    case 'photo':
+      return {};
+  }
+}
+
+function buildDriverDocumentItem(
+  profile: Pick<
+    IDriverProfile,
+    | 'status'
+    | 'photoPath'
+    | 'documents'
+    | 'documentVerifications'
+    | 'aadhaarMasked'
+    | 'panMasked'
+    | 'licenceNumber'
+    | 'licenceExpiry'
+  >,
+  key: DriverDocumentKey,
+  reviewerMap?: Map<string, { _id: unknown; name: string }>,
+) {
+  const filename = getDocumentFilename(profile, key);
+  const entry = profile.documentVerifications?.[key];
+  const defaultStatus: DocumentVerificationStatus =
+    profile.status === 'approved' ? 'verified' : 'pending';
+  const reviewerId = entry?.reviewedBy ? String(entry.reviewedBy) : undefined;
+  const reviewer = reviewerId ? (reviewerMap?.get(reviewerId) ?? reviewerId) : null;
+
+  return {
+    documentId: key,
+    label: DOCUMENT_LABELS[key],
+    filename,
+    url: `/api/v1/uploads/${encodeURIComponent(filename)}`,
+    status: entry?.status ?? defaultStatus,
+    rejectionReason: entry?.rejectionReason ?? null,
+    reviewedBy: reviewer,
+    reviewedAt: entry?.reviewedAt ?? null,
+    meta: getDocumentMeta(profile, key),
+  };
+}
+
 export async function getBookingPaymentsForAdmin(bookingId: string) {
   const booking = await BookingModel.findById(bookingId)
     .select('bookingCode status advancePaise balancePaise totalPaise extraChargePaise refundAmountPaise')
@@ -978,29 +1108,11 @@ export async function getBookingPaymentsForAdmin(bookingId: string) {
     .sort({ createdAt: -1 })
     .lean();
 
-  let advancePaidPaise = 0;
-  let balancePaidPaise = 0;
-  let refundedPaise = 0;
-  let refundPendingPaise = 0;
-
-  for (const p of payments) {
-    if (p.type === 'advance' && p.status === 'paid') advancePaidPaise += p.amountPaise;
-    else if (p.type === 'balance' && p.status === 'paid') balancePaidPaise += p.amountPaise;
-    else if (p.type === 'refund' && p.status === 'refunded') refundedPaise += p.amountPaise;
-    else if (p.status === 'refund_pending') refundPendingPaise += p.amountPaise;
-  }
-
   return {
     bookingId: String(booking._id),
     bookingCode: booking.bookingCode,
     bookingStatus: booking.status,
-    summary: {
-      advancePaidPaise,
-      balancePaidPaise,
-      refundedPaise,
-      refundPendingPaise,
-      netCollectedPaise: Math.max(0, advancePaidPaise + balancePaidPaise - refundedPaise),
-    },
+    summary: summarizePayments(payments),
     payments,
   };
 }
@@ -1047,5 +1159,288 @@ export async function getBookingLedgerForAdmin(bookingId: string) {
     },
     ledgerEntry,
     settlement,
+  };
+}
+
+export async function getDriverBookingsForAdmin(
+  driverId: string,
+  filters: { status?: string; from?: string; to?: string },
+) {
+  const { user } = await ensureDriverExists(driverId);
+  await expireUnansweredConfirmedBookings({ driverId });
+
+  const query: Record<string, unknown> = { driverId };
+  if (filters.status && filters.status !== 'all') query.status = filters.status;
+  const dateRange = buildDateRange(filters.from, filters.to);
+  if (dateRange) query.startTime = dateRange;
+
+  const bookings = await BookingModel.find(query)
+    .populate('customerId', 'name phone email')
+    .populate('carId', 'make modelName registrationNumber fuel transmission')
+    .sort({ createdAt: -1 })
+    .lean();
+
+  return {
+    driverId: String(user._id),
+    driverName: user.name,
+    totalBookings: bookings.length,
+    bookings,
+  };
+}
+
+export async function getDriverPaymentsForAdmin(
+  driverId: string,
+  filters: { status?: string; type?: string; from?: string; to?: string },
+) {
+  const { user } = await ensureDriverExists(driverId);
+
+  const driverBookings = await BookingModel.find({ driverId }).select('_id').lean();
+  const bookingIds = driverBookings.map((b) => b._id);
+
+  if (bookingIds.length === 0) {
+    return {
+      driverId: String(user._id),
+      driverName: user.name,
+      summary: summarizePayments([]),
+      payments: [],
+    };
+  }
+
+  const query: Record<string, unknown> = { bookingId: { $in: bookingIds } };
+  if (filters.status && filters.status !== 'all') query.status = filters.status;
+  if (filters.type && filters.type !== 'all') query.type = filters.type;
+  const dateRange = buildDateRange(filters.from, filters.to);
+  if (dateRange) query.createdAt = dateRange;
+
+  const payments = await PaymentModel.find(query)
+    .populate('bookingId', 'bookingCode status tripType startTime totalPaise advancePaise balancePaise')
+    .populate('customerId', 'name phone email')
+    .populate('verifiedBy', 'name')
+    .populate('refundMarkedBy', 'name')
+    .sort({ createdAt: -1 })
+    .lean();
+
+  return {
+    driverId: String(user._id),
+    driverName: user.name,
+    summary: summarizePayments(payments),
+    payments,
+  };
+}
+
+export async function getDriverDocumentsForAdmin(driverId: string) {
+  const { user, profile } = await ensureDriverExists(driverId);
+
+  const reviewerIds = DRIVER_DOCUMENT_KEYS.map((k) => profile.documentVerifications?.[k]?.reviewedBy)
+    .filter((id): id is mongoose.Types.ObjectId => Boolean(id))
+    .map((id) => String(id));
+  const uniqueReviewerIds = [...new Set(reviewerIds)];
+
+  const reviewers =
+    uniqueReviewerIds.length > 0
+      ? await UserModel.find({ _id: { $in: uniqueReviewerIds } }).select('name').lean()
+      : [];
+  const reviewerMap = new Map(reviewers.map((r) => [String(r._id), { _id: r._id, name: r.name }]));
+
+  const documents = DRIVER_DOCUMENT_KEYS.map((key) =>
+    buildDriverDocumentItem(profile, key, reviewerMap),
+  );
+
+  return {
+    driverId: String(user._id),
+    driverName: user.name,
+    driverStatus: profile.status,
+    documents,
+  };
+}
+
+export async function updateDriverDocumentStatusByAdmin(params: {
+  adminId: string;
+  driverId: string;
+  documentId: string;
+  status: DocumentVerificationStatus;
+  rejectionReason?: string;
+}) {
+  const docKey = params.documentId.trim().toLowerCase() as DriverDocumentKey;
+  if (!DRIVER_DOCUMENT_KEYS.includes(docKey)) {
+    throw new AppError(
+      `Invalid document ID '${params.documentId}'. Must be one of: ${DRIVER_DOCUMENT_KEYS.join(', ')}`,
+      400,
+      'INVALID_DOCUMENT_ID',
+    );
+  }
+
+  const profile = await DriverProfileModel.findOne({ userId: params.driverId });
+  if (!profile) throw new AppError('Driver not found', 404, 'NOT_FOUND');
+
+  const previousStatus: DocumentVerificationStatus =
+    profile.documentVerifications?.[docKey]?.status ??
+    (profile.status === 'approved' ? 'verified' : 'pending');
+
+  const reason = params.status === 'rejected' ? params.rejectionReason : undefined;
+  profile.documentVerifications = {
+    ...(profile.documentVerifications ?? {}),
+    [docKey]: {
+      status: params.status,
+      ...(reason ? { rejectionReason: reason } : {}),
+      reviewedBy: new mongoose.Types.ObjectId(params.adminId),
+      reviewedAt: new Date(),
+    },
+  };
+  profile.markModified('documentVerifications');
+  await profile.save();
+
+  await recordAuditLog({
+    adminId: params.adminId,
+    action: 'UPDATE_DRIVER_DOCUMENT_STATUS',
+    targetType: 'driver_profile',
+    targetId: String(profile._id),
+    details: {
+      driverId: params.driverId,
+      documentId: docKey,
+      previousStatus,
+      status: params.status,
+      ...(reason ? { rejectionReason: reason } : {}),
+    },
+  });
+
+  if (params.status === 'rejected') {
+    await notifyUser({
+      userId: params.driverId,
+      title: `${DOCUMENT_LABELS[docKey]} Rejected`,
+      message: `Your ${DOCUMENT_LABELS[docKey]} requires re-upload. Reason: ${reason ?? 'Verification failed'}.`,
+      type: 'driver_rejected',
+    });
+  }
+
+  return {
+    driverId: params.driverId,
+    driverStatus: profile.status,
+    document: buildDriverDocumentItem(profile.toObject(), docKey),
+  };
+}
+
+export async function getDriverEarningsForAdmin(
+  driverId: string,
+  filters: { from?: string; to?: string },
+) {
+  const { user, profile } = await ensureDriverExists(driverId);
+  await expireUnansweredConfirmedBookings({ driverId });
+
+  const dateRange = buildDateRange(filters.from, filters.to);
+  const bookingQuery: Record<string, unknown> = { driverId };
+  if (dateRange) bookingQuery.startTime = dateRange;
+
+  const ledgerQuery: Record<string, unknown> = { driverId };
+  if (dateRange) ledgerQuery.createdAt = dateRange;
+
+  const settlementQuery: Record<string, unknown> = { driverId };
+  if (dateRange) settlementQuery.settledDate = dateRange;
+
+  const [bookings, ledgerEntries, settlements] = await Promise.all([
+    BookingModel.find(bookingQuery)
+      .select(
+        'tripType status driverChargePaise extraChargePaise markupPaise totalPaise advancePaise balancePaise amountDuePaise actualEndTime startTime createdAt',
+      )
+      .lean(),
+    LedgerEntryModel.find(ledgerQuery)
+      .select('amountDuePaise settled driverChargePaise extraChargePaise advancePaise markupPaise')
+      .lean(),
+    SettlementModel.find(settlementQuery).select('direction amountPaise').lean(),
+  ]);
+
+  let completedTrips = 0;
+  let activeTrips = 0;
+  let cancelledTrips = 0;
+  let driverChargePaise = 0;
+  let extraChargePaise = 0;
+  let platformMarkupPaise = 0;
+  let totalCustomerPaidPaise = 0;
+
+  const tripTypeMap = new Map<string, { tripType: string; trips: number; grossDriverEarningsPaise: number }>();
+  const monthlyMap = new Map<
+    string,
+    { month: string; trips: number; grossDriverEarningsPaise: number; extraChargePaise: number }
+  >();
+
+  for (const b of bookings) {
+    if (b.status === 'PAID' || b.status === 'SETTLED') {
+      completedTrips += 1;
+      const driverEarn = b.driverChargePaise + b.extraChargePaise;
+      driverChargePaise += b.driverChargePaise;
+      extraChargePaise += b.extraChargePaise;
+      platformMarkupPaise += b.markupPaise;
+      totalCustomerPaidPaise += b.totalPaise + b.extraChargePaise;
+
+      const tEntry = tripTypeMap.get(b.tripType) ?? {
+        tripType: b.tripType,
+        trips: 0,
+        grossDriverEarningsPaise: 0,
+      };
+      tEntry.trips += 1;
+      tEntry.grossDriverEarningsPaise += driverEarn;
+      tripTypeMap.set(b.tripType, tEntry);
+
+      const monthKey = new Date(b.actualEndTime ?? b.startTime ?? b.createdAt)
+        .toISOString()
+        .slice(0, 7);
+      const mEntry = monthlyMap.get(monthKey) ?? {
+        month: monthKey,
+        trips: 0,
+        grossDriverEarningsPaise: 0,
+        extraChargePaise: 0,
+      };
+      mEntry.trips += 1;
+      mEntry.grossDriverEarningsPaise += driverEarn;
+      mEntry.extraChargePaise += b.extraChargePaise;
+      monthlyMap.set(monthKey, mEntry);
+    } else if (['CONFIRMED', 'ACCEPTED', 'STARTED', 'ENDED'].includes(b.status)) {
+      activeTrips += 1;
+    } else if (['CANCELLED', 'REJECTED', 'REFUNDED'].includes(b.status)) {
+      cancelledTrips += 1;
+    }
+  }
+
+  const unsettledNetDuePaise = ledgerEntries
+    .filter((l) => !l.settled)
+    .reduce((sum, l) => sum + l.amountDuePaise, 0);
+  const settledNetDuePaise = ledgerEntries
+    .filter((l) => l.settled)
+    .reduce((sum, l) => sum + l.amountDuePaise, 0);
+
+  let adminToDriverSettledPaise = 0;
+  let driverToAdminSettledPaise = 0;
+  for (const s of settlements) {
+    if (s.direction === 'admin_to_driver') adminToDriverSettledPaise += s.amountPaise;
+    else if (s.direction === 'driver_to_admin') driverToAdminSettledPaise += s.amountPaise;
+  }
+
+  return {
+    driverId: String(user._id),
+    driverName: user.name,
+    driverStatus: profile.status,
+    ratingAvg: profile.ratingAvg,
+    ratingCount: profile.ratingCount,
+    tripCounts: {
+      totalTrips: bookings.length,
+      completedTrips,
+      activeTrips,
+      cancelledTrips,
+    },
+    earnings: {
+      driverChargePaise,
+      extraChargePaise,
+      grossDriverEarningsPaise: driverChargePaise + extraChargePaise,
+      platformMarkupPaise,
+      totalCustomerPaidPaise,
+    },
+    ledgerSummary: {
+      unsettledNetDuePaise,
+      settledNetDuePaise,
+      adminToDriverSettledPaise,
+      driverToAdminSettledPaise,
+    },
+    byTripType: Array.from(tripTypeMap.values()),
+    monthlyBreakdown: Array.from(monthlyMap.values()).sort((a, b) => a.month.localeCompare(b.month)),
   };
 }
