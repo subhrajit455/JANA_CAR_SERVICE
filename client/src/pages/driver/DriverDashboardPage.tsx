@@ -1,18 +1,18 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Navigation } from 'lucide-react';
+import { LocateFixed, Navigation, Phone, ShieldCheck, Wallet } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { MapPicker } from '@/components/shared/MapPicker';
 import { Pagination } from '@/components/ui/Pagination';
 import {
+  BottomSheet,
   Button,
   Card,
   EmptyState,
   ErrorAlert,
   Input,
   LoadingSpinner,
-  Modal,
   NumberPlate,
   PageHeader,
   StatusBadge,
@@ -55,6 +55,7 @@ export function DriverDashboardPage() {
   const [errorMsg, setErrorMsg] = useState('');
   const [showLocationModal, setShowLocationModal] = useState(false);
   const [coords, setCoords] = useState<{ lat: number; lng: number } | null>(null);
+  const [gpsLoading, setGpsLoading] = useState(false);
 
   const { data: driverData, isLoading: loadingProfile } = useQuery({
     queryKey: ['driver-profile'],
@@ -217,6 +218,74 @@ export function DriverDashboardPage() {
     onError: (err) => setErrorMsg(extractApiError(err)),
   });
 
+  const activeLiveBookingId = bookings.find((b) =>
+    ['ACCEPTED', 'STARTED'].includes(b.status),
+  )?._id;
+
+  const getDeviceCoordinates = (): Promise<{ lat: number; lng: number } | null> =>
+    new Promise((resolve) => {
+      if (typeof navigator === 'undefined' || !navigator.geolocation) {
+        resolve(null);
+        return;
+      }
+      navigator.geolocation.getCurrentPosition(
+        (pos) =>
+          resolve({
+            lat: Number(pos.coords.latitude.toFixed(6)),
+            lng: Number(pos.coords.longitude.toFixed(6)),
+          }),
+        () => resolve(null),
+        { enableHighAccuracy: true, timeout: 8000, maximumAge: 10000 },
+      );
+    });
+
+  const handleSyncGpsPin = async () => {
+    setGpsLoading(true);
+    const gps = await getDeviceCoordinates();
+    setGpsLoading(false);
+    if (!gps) {
+      showToast('Device GPS unavailable. Adjust pin manually.', 'info');
+      setShowLocationModal(true);
+      return;
+    }
+    setCoords(gps);
+    toggleOnlineMutation.mutate({
+      isOnline: driverData?.profile.isOnline ?? false,
+      lat: gps.lat,
+      lng: gps.lng,
+    });
+  };
+
+  const handlePingTripGps = async (bookingId: string, fallbackLat: number, fallbackLng: number) => {
+    setGpsLoading(true);
+    const gps = await getDeviceCoordinates();
+    setGpsLoading(false);
+    const target = gps ?? { lat: fallbackLat, lng: fallbackLng };
+    setCoords(target);
+    liveLocMutation.mutate({ id: bookingId, lat: target.lat, lng: target.lng });
+  };
+
+  useEffect(() => {
+    if (!activeLiveBookingId || typeof navigator === 'undefined' || !navigator.geolocation) {
+      return;
+    }
+    const timer = setInterval(() => {
+      navigator.geolocation.getCurrentPosition(
+        (pos) => {
+          void api
+            .patch(`/bookings/${activeLiveBookingId}/location`, {
+              lat: Number(pos.coords.latitude.toFixed(6)),
+              lng: Number(pos.coords.longitude.toFixed(6)),
+            })
+            .catch(() => undefined);
+        },
+        () => undefined,
+        { enableHighAccuracy: true, timeout: 8000, maximumAge: 15000 },
+      );
+    }, 20000);
+    return () => clearInterval(timer);
+  }, [activeLiveBookingId]);
+
   const historyTrips = bookings.filter((b) =>
     ['PAID', 'SETTLED', 'CANCELLED', 'REJECTED', 'REFUNDED'].includes(b.status),
   );
@@ -247,21 +316,30 @@ export function DriverDashboardPage() {
   const activeTrips = bookings.filter((b) => ['ACCEPTED', 'STARTED', 'ENDED'].includes(b.status));
 
   return (
-    <div className="space-y-5">
+    <div className="mx-auto max-w-4xl space-y-5">
       <PageHeader
         title="Driver Home"
-        subtitle="Manage online status, incoming alerts, active trips, and balance collection."
+        subtitle="Manage online availability, incoming requests, live trips, and balance collection."
         action={
-          <Link to="/driver/status">
-            <Button size="sm" variant="outline">
-              Application Status
-            </Button>
-          </Link>
+          <div className="flex gap-2">
+            <Link to="/driver/profile">
+              <Button size="sm" variant="outline">
+                <Wallet className="h-4 w-4" />
+                Trip Charges
+              </Button>
+            </Link>
+            <Link to="/driver/status">
+              <Button size="sm" variant="outline">
+                <ShieldCheck className="h-4 w-4" />
+                Status
+              </Button>
+            </Link>
+          </div>
         }
       />
 
       {profile?.status !== 'approved' && (
-        <div className="rounded-[8px] border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900">
+        <div className="rounded-[12px] border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900">
           <p className="font-semibold capitalize">Account Status: {profile?.status}</p>
           <p className="mt-0.5 text-xs">
             {profile?.status === 'pending' && 'Your application is under admin review.'}
@@ -272,17 +350,25 @@ export function DriverDashboardPage() {
       )}
 
       {/* Online switch & today's KPIs */}
-      <div className="grid gap-4 sm:grid-cols-3">
-        <Card className="flex flex-col justify-between gap-3 sm:col-span-1">
-          <div>
-            <p className="text-xs font-medium text-slate-500">Availability</p>
-            <p className="text-base font-bold text-[#14213D]">
-              {profile?.isOnline ? 'Online & Receiving Trips' : 'Offline'}
-            </p>
+      <div className="grid gap-3 sm:grid-cols-3">
+        <Card className="flex flex-col justify-between gap-3 rounded-[12px] border-slate-200/90 p-4 shadow-xs sm:col-span-1">
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <p className="text-xs font-medium text-slate-500">Availability</p>
+              <p className="text-base font-bold text-[#14213D]">
+                {profile?.isOnline ? 'Online' : 'Offline'}
+              </p>
+            </div>
+            <span
+              className={`h-3 w-3 rounded-full ${
+                profile?.isOnline ? 'bg-[#1E7F4F] ring-4 ring-[#1E7F4F]/20' : 'bg-slate-300'
+              }`}
+            />
           </div>
           <div className="flex flex-wrap gap-2">
             <Button
               size="sm"
+              className="flex-1"
               variant={profile?.isOnline ? 'danger' : 'primary'}
               disabled={profile?.status !== 'approved' || toggleOnlineMutation.isPending}
               onClick={() => toggleOnlineMutation.mutate({ isOnline: !profile?.isOnline })}
@@ -292,17 +378,27 @@ export function DriverDashboardPage() {
             <Button
               size="sm"
               variant="outline"
+              disabled={gpsLoading || toggleOnlineMutation.isPending}
+              onClick={() => void handleSyncGpsPin()}
+              title="Sync device GPS"
+            >
+              <LocateFixed className="h-3.5 w-3.5" />
+              {gpsLoading ? '...' : 'GPS'}
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
               onClick={() => {
                 setCoords({ lat: currentLat, lng: currentLng });
                 setShowLocationModal(true);
               }}
             >
-              Set Pin
+              Pin
             </Button>
           </div>
         </Card>
 
-        <Card>
+        <Card className="rounded-[12px] border-slate-200/90 p-4 shadow-xs">
           <p className="text-xs font-medium text-slate-500">Today&apos;s Trips</p>
           <p className="mt-1 text-2xl font-bold tabular-nums text-[#14213D]">
             {todaysTrips.length}
@@ -313,7 +409,7 @@ export function DriverDashboardPage() {
           </p>
         </Card>
 
-        <Card>
+        <Card className="rounded-[12px] border-slate-200/90 p-4 shadow-xs">
           <p className="text-xs font-medium text-slate-500">Today&apos;s Earnings</p>
           <p className="mt-1 text-2xl font-bold tabular-nums text-[#1E7F4F]">
             {formatInr(todaysEarningsPaise)}
@@ -335,7 +431,7 @@ export function DriverDashboardPage() {
           {incomingRequests.map((b) => {
             const cust = typeof b.customerId === 'object' ? b.customerId : null;
             return (
-              <Card key={b._id} className="space-y-3 border-[#F4B400]">
+              <Card key={b._id} className="space-y-3 rounded-[12px] border-[#F4B400] p-4 shadow-xs">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
                     <span className="font-mono text-sm font-bold text-[#14213D]">
@@ -347,22 +443,30 @@ export function DriverDashboardPage() {
                     Earn {formatInr(b.driverChargePaise)}
                   </span>
                 </div>
-                <div className="text-xs text-slate-700 space-y-1">
-                  <p>
-                    <span className="font-semibold">Trip:</span>{' '}
-                    <span className="uppercase">{b.tripType}</span> • {formatDateTime(b.startTime)}
-                  </p>
-                  <p>
-                    <span className="font-semibold">Route:</span> {b.pickupAddress} → {b.dropAddress}
-                  </p>
-                  <p>
-                    <span className="font-semibold">Customer &amp; Car:</span> {cust?.name} •{' '}
-                    {b.carId?.make} {b.carId?.modelName} ({b.carId?.transmission})
-                  </p>
+                <div className="flex items-stretch gap-2.5 rounded-[10px] bg-[#F6F7F9] p-3 text-xs">
+                  <div className="flex flex-col items-center py-1">
+                    <span className="h-2.5 w-2.5 shrink-0 rounded-full bg-[#1E7F4F]" />
+                    <span className="my-1 flex-1 border-l-2 border-dashed border-slate-300" />
+                    <span className="h-2.5 w-2.5 shrink-0 rounded-[2px] bg-[#E11D48]" />
+                  </div>
+                  <div className="min-w-0 flex-1 space-y-1.5">
+                    <p className="truncate font-medium text-[#14213D]">{b.pickupAddress}</p>
+                    <p className="truncate font-medium text-[#14213D]">{b.dropAddress}</p>
+                  </div>
                 </div>
-                <div className="flex flex-wrap gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
+                  <span>
+                    <strong className="uppercase text-[#14213D]">{b.tripType}</strong> •{' '}
+                    {formatDateTime(b.startTime)}
+                  </span>
+                  <span>
+                    {cust?.name} • {b.carId?.make} {b.carId?.modelName} ({b.carId?.transmission})
+                  </span>
+                </div>
+                <div className="flex gap-2">
                   <Button
                     size="sm"
+                    className="flex-1"
                     disabled={acceptMutation.isPending}
                     onClick={() => acceptMutation.mutate(b._id)}
                   >
@@ -393,7 +497,7 @@ export function DriverDashboardPage() {
             const pickupLng = b.pickupLocation.coordinates[0];
             const navUrl = `https://www.google.com/maps/dir/?api=1&destination=${pickupLat},${pickupLng}`;
             return (
-              <Card key={b._id} className="space-y-3">
+              <Card key={b._id} className="space-y-3 rounded-[12px] border-slate-200/90 p-4 shadow-xs">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
                     <span className="font-mono text-sm font-bold text-[#14213D]">
@@ -404,15 +508,32 @@ export function DriverDashboardPage() {
                   {b.carId && <NumberPlate value={b.carId.registrationNumber} />}
                 </div>
 
-                <div className="grid gap-2 text-xs sm:grid-cols-2">
-                  <div className="space-y-1">
-                    <p className="font-semibold text-[#14213D]">
-                      {cust?.name} ({cust?.phone})
-                    </p>
-                    <p className="text-slate-600">Pickup: {b.pickupAddress}</p>
-                    <p className="text-slate-600">Drop: {b.dropAddress}</p>
+                <div className="flex items-stretch gap-2.5 rounded-[10px] bg-[#F6F7F9] p-3 text-xs">
+                  <div className="flex flex-col items-center py-1">
+                    <span className="h-2.5 w-2.5 shrink-0 rounded-full bg-[#1E7F4F]" />
+                    <span className="my-1 flex-1 border-l-2 border-dashed border-slate-300" />
+                    <span className="h-2.5 w-2.5 shrink-0 rounded-[2px] bg-[#E11D48]" />
                   </div>
-                  <div className="sm:text-right">
+                  <div className="min-w-0 flex-1 space-y-1.5">
+                    <p className="truncate font-medium text-[#14213D]">{b.pickupAddress}</p>
+                    <p className="truncate font-medium text-[#14213D]">{b.dropAddress}</p>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div className="space-y-0.5">
+                    <p className="font-semibold text-[#14213D]">{cust?.name}</p>
+                    {cust?.phone && (
+                      <a
+                        href={`tel:${cust.phone}`}
+                        className="inline-flex items-center gap-1 font-medium text-[#1E7F4F] underline-offset-2 hover:underline"
+                      >
+                        <Phone className="h-3 w-3" />
+                        {cust.phone}
+                      </a>
+                    )}
+                  </div>
+                  <div className="text-right">
                     <p className="text-slate-500">Balance to Collect</p>
                     <p className="text-lg font-bold tabular-nums text-[#14213D]">
                       {formatInr(b.balancePaise)}
@@ -452,15 +573,11 @@ export function DriverDashboardPage() {
                     <Button
                       size="sm"
                       variant="outline"
-                      onClick={() =>
-                        liveLocMutation.mutate({
-                          id: b._id,
-                          lat: Number((currentLat + 0.001).toFixed(6)),
-                          lng: Number((currentLng + 0.001).toFixed(6)),
-                        })
-                      }
+                      disabled={gpsLoading || liveLocMutation.isPending}
+                      onClick={() => void handlePingTripGps(b._id, currentLat, currentLng)}
                     >
-                      Ping Live Location
+                      <LocateFixed className="h-4 w-4" />
+                      Update GPS
                     </Button>
                   )}
 
@@ -503,12 +620,15 @@ export function DriverDashboardPage() {
           </h2>
           <div className="space-y-2">
             {paginatedHistory.map((b) => (
-              <Card key={b._id} className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                <div>
+              <Card
+                key={b._id}
+                className="flex flex-wrap items-center justify-between gap-2 rounded-[12px] border-slate-200/90 p-3.5 text-xs shadow-xs"
+              >
+                <div className="min-w-0">
                   <span className="font-mono font-bold text-[#14213D]">{b.bookingCode}</span>
-                  <span className="ml-2 text-slate-500">
+                  <p className="truncate text-slate-500">
                     {formatDateTime(b.startTime)} • {b.pickupAddress}
-                  </span>
+                  </p>
                 </div>
                 <div className="flex items-center gap-3">
                   <span className="font-bold tabular-nums text-[#14213D]">
@@ -529,8 +649,12 @@ export function DriverDashboardPage() {
         </div>
       )}
 
-      {/* Reject Modal */}
-      <Modal open={Boolean(rejectTarget)} onClose={() => setRejectTarget(null)} title="Reject Request">
+      {/* Reject BottomSheet */}
+      <BottomSheet
+        open={Boolean(rejectTarget)}
+        onClose={() => setRejectTarget(null)}
+        title="Reject Request"
+      >
         <div className="space-y-4">
           <Input
             label="Reason"
@@ -551,10 +675,14 @@ export function DriverDashboardPage() {
             </Button>
           </div>
         </div>
-      </Modal>
+      </BottomSheet>
 
-      {/* Start OTP Modal */}
-      <Modal open={Boolean(otpTarget)} onClose={() => setOtpTarget(null)} title="Start Trip with OTP">
+      {/* Start OTP BottomSheet */}
+      <BottomSheet
+        open={Boolean(otpTarget)}
+        onClose={() => setOtpTarget(null)}
+        title="Start Trip with OTP"
+      >
         <div className="space-y-4">
           {errorMsg && <ErrorAlert message={errorMsg} />}
           <Input
@@ -576,10 +704,10 @@ export function DriverDashboardPage() {
             </Button>
           </div>
         </div>
-      </Modal>
+      </BottomSheet>
 
-      {/* Collect Balance Modal (UPI QR or Cash OTP) */}
-      <Modal
+      {/* Collect Balance BottomSheet (UPI QR or Cash OTP) */}
+      <BottomSheet
         open={Boolean(collectTarget)}
         onClose={() => setCollectTarget(null)}
         title={`Collect Balance — ${collectTarget?.bookingCode ?? ''}`}
@@ -659,10 +787,10 @@ export function DriverDashboardPage() {
             </div>
           </div>
         )}
-      </Modal>
+      </BottomSheet>
 
-      {/* Location Modal */}
-      <Modal
+      {/* Location BottomSheet */}
+      <BottomSheet
         open={showLocationModal}
         onClose={() => setShowLocationModal(false)}
         title="Update Current Location"
@@ -693,7 +821,7 @@ export function DriverDashboardPage() {
             </Button>
           </div>
         </div>
-      </Modal>
+      </BottomSheet>
     </div>
   );
 }

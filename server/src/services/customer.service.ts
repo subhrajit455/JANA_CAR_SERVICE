@@ -3,6 +3,7 @@ import { BookingModel } from '../models/booking.model.js';
 import { CarModel } from '../models/car.model.js';
 import { CustomerProfileModel } from '../models/customer-profile.model.js';
 import { DriverProfileModel } from '../models/driver-profile.model.js';
+import { ReviewModel } from '../models/review.model.js';
 import { SavedPlaceModel } from '../models/saved-place.model.js';
 import { UserModel } from '../models/user.model.js';
 import { calculateTripPricing } from '../utils/fare.util.js';
@@ -69,8 +70,14 @@ export async function createCustomerCar(
     fuel: string;
     transmission: string;
     photoPath?: string;
+    photoPaths?: string[];
   },
 ) {
+  const photoPaths = input.photoPaths?.length
+    ? input.photoPaths.slice(0, 3)
+    : input.photoPath
+      ? [input.photoPath]
+      : [];
   return CarModel.create({
     customerId,
     make: input.make,
@@ -78,7 +85,8 @@ export async function createCustomerCar(
     registrationNumber: input.registrationNumber.toUpperCase(),
     fuel: input.fuel,
     transmission: input.transmission,
-    photoPath: input.photoPath,
+    photoPath: photoPaths[0],
+    photoPaths,
   });
 }
 
@@ -92,22 +100,50 @@ export async function updateCustomerCar(
     fuel: string;
     transmission: string;
     photoPath?: string;
+    uploadedPhotos?: string[];
+    existingPhotoPaths?: string[];
   },
 ) {
-  const car = await CarModel.findOneAndUpdate(
-    { _id: carId, customerId },
-    {
-      make: input.make,
-      modelName: input.modelName,
-      registrationNumber: input.registrationNumber.toUpperCase(),
-      fuel: input.fuel,
-      transmission: input.transmission,
-      ...(input.photoPath ? { photoPath: input.photoPath } : {}),
-    },
-    { new: true },
-  );
-  if (!car) throw new AppError('Car not found', 404, 'NOT_FOUND');
-  return car;
+  const existingCar = await CarModel.findOne({ _id: carId, customerId });
+  if (!existingCar) throw new AppError('Car not found', 404, 'NOT_FOUND');
+
+  const currentPhotos = existingCar.photoPaths?.length
+    ? existingCar.photoPaths
+    : existingCar.photoPath
+      ? [existingCar.photoPath]
+      : [];
+
+  const uploaded = input.uploadedPhotos?.length
+    ? input.uploadedPhotos
+    : input.photoPath
+      ? [input.photoPath]
+      : [];
+
+  let nextPhotos = currentPhotos;
+  if (input.existingPhotoPaths !== undefined) {
+    const allowedSet = new Set(currentPhotos);
+    const kept = input.existingPhotoPaths.filter((p) => allowedSet.has(p));
+    if (kept.length + uploaded.length > 3) {
+      throw new AppError('Maximum 3 photos allowed per car', 400, 'MAX_PHOTOS_EXCEEDED');
+    }
+    nextPhotos = [...kept, ...uploaded].slice(0, 3);
+  } else if (uploaded.length > 0) {
+    if (currentPhotos.length + uploaded.length > 3) {
+      throw new AppError('Maximum 3 photos allowed per car', 400, 'MAX_PHOTOS_EXCEEDED');
+    }
+    nextPhotos = [...currentPhotos, ...uploaded].slice(0, 3);
+  }
+
+  existingCar.make = input.make;
+  existingCar.modelName = input.modelName;
+  existingCar.registrationNumber = input.registrationNumber.toUpperCase();
+  existingCar.fuel = input.fuel as typeof existingCar.fuel;
+  existingCar.transmission = input.transmission as typeof existingCar.transmission;
+  existingCar.photoPaths = nextPhotos;
+  existingCar.photoPath = nextPhotos[0];
+  await existingCar.save();
+
+  return existingCar;
 }
 
 export async function deleteCustomerCar(customerId: string, carId: string) {
@@ -320,4 +356,98 @@ export async function searchNearbyDrivers(params: {
   }
 
   return available;
+}
+
+export async function getPublicDriverDetailsForCustomer(driverId: string) {
+  const [user, profile] = await Promise.all([
+    UserModel.findOne({ _id: driverId, role: 'driver', isBlocked: false })
+      .select('_id name createdAt')
+      .lean(),
+    DriverProfileModel.findOne({ userId: driverId, status: 'approved' })
+      .select(
+        'userId photoPath ratingAvg ratingCount isOnline licenceExpiry address.area address.city address.district singleTripChargePaise roundTripChargePaise createdAt',
+      )
+      .lean(),
+  ]);
+
+  if (!user || !profile) {
+    throw new AppError('Driver not found', 404, 'NOT_FOUND');
+  }
+
+  const [settings, completedTripsCount, rawReviews] = await Promise.all([
+    getPlatformSettings(),
+    BookingModel.countDocuments({
+      driverId,
+      status: { $in: ['ENDED', 'PAID', 'SETTLED'] },
+    }),
+    ReviewModel.find({ driverId })
+      .sort({ createdAt: -1 })
+      .limit(5)
+      .populate<{ customerId: { name: string } | null }>('customerId', 'name')
+      .lean(),
+  ]);
+
+  const singlePricing = calculateTripPricing({
+    tripType: 'single',
+    singleTripChargePaise: profile.singleTripChargePaise,
+    roundTripChargePaise: profile.roundTripChargePaise,
+    hourlyRatePaise: settings.hourlyRatePaise,
+    minimumHours: settings.minimumHours,
+    hours: settings.minimumHours,
+    markupType: settings.markupType,
+    markupValue: settings.markupValue,
+    advancePercent: settings.advancePercent,
+  });
+
+  const roundPricing = calculateTripPricing({
+    tripType: 'round',
+    singleTripChargePaise: profile.singleTripChargePaise,
+    roundTripChargePaise: profile.roundTripChargePaise,
+    hourlyRatePaise: settings.hourlyRatePaise,
+    minimumHours: settings.minimumHours,
+    hours: settings.minimumHours,
+    markupType: settings.markupType,
+    markupValue: settings.markupValue,
+    advancePercent: settings.advancePercent,
+  });
+
+  const hourlySamplePricing = calculateTripPricing({
+    tripType: 'hourly',
+    singleTripChargePaise: profile.singleTripChargePaise,
+    roundTripChargePaise: profile.roundTripChargePaise,
+    hourlyRatePaise: settings.hourlyRatePaise,
+    minimumHours: settings.minimumHours,
+    hours: settings.minimumHours,
+    markupType: settings.markupType,
+    markupValue: settings.markupValue,
+    advancePercent: settings.advancePercent,
+  });
+
+  // Never expose driver's phone, exact street/house address, documents, or bank/UPI details pre-confirmation
+  return {
+    driverId: String(user._id),
+    name: user.name,
+    photoPath: profile.photoPath,
+    ratingAvg: profile.ratingAvg,
+    ratingCount: profile.ratingCount,
+    completedTripsCount,
+    area: profile.address.area,
+    city: profile.address.city,
+    district: profile.address.district,
+    isOnline: profile.isOnline,
+    licenceVerified: new Date(profile.licenceExpiry).getTime() > Date.now(),
+    memberSince: profile.createdAt,
+    singleTripTotalPaise: singlePricing.totalPaise,
+    roundTripTotalPaise: roundPricing.totalPaise,
+    hourlyMinTotalPaise: hourlySamplePricing.totalPaise,
+    minimumHours: settings.minimumHours,
+    advancePercent: settings.advancePercent,
+    recentReviews: rawReviews.map((r) => ({
+      _id: String(r._id),
+      rating: r.rating,
+      comment: r.comment ?? '',
+      createdAt: r.createdAt,
+      customerName: r.customerId?.name ?? 'Verified Customer',
+    })),
+  };
 }

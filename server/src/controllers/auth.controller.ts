@@ -15,10 +15,19 @@ function setAuthCookie(res: Response, token: string): void {
   });
 }
 
+function clearAuthCookie(res: Response): void {
+  res.clearCookie(AUTH_COOKIE_NAME, {
+    path: '/',
+    httpOnly: true,
+    sameSite: 'lax',
+    secure: ENV.NODE_ENV === 'production',
+  });
+}
+
 export async function registerCustomer(req: Request, res: Response): Promise<Response> {
   const { user, token } = await authService.registerCustomer(req.body);
   setAuthCookie(res, token);
-  return sendSuccess(res, { user }, 201);
+  return sendSuccess(res, { user, needsTermsAcceptance: false }, 201);
 }
 
 export async function registerDriver(req: Request, res: Response): Promise<Response> {
@@ -44,14 +53,14 @@ export async function registerDriver(req: Request, res: Response): Promise<Respo
     licenceDocPath: licenceDoc,
   });
   setAuthCookie(res, token);
-  return sendSuccess(res, { user }, 201);
+  return sendSuccess(res, { user, needsTermsAcceptance: false }, 201);
 }
 
 export async function login(req: Request, res: Response): Promise<Response> {
   const { identifier, password } = req.body as { identifier: string; password: string };
-  const { user, token } = await authService.loginUser(identifier, password);
+  const { user, token, needsTermsAcceptance } = await authService.loginUser(identifier, password);
   setAuthCookie(res, token);
-  return sendSuccess(res, { user });
+  return sendSuccess(res, { user, needsTermsAcceptance });
 }
 
 export async function sendOtp(req: Request, res: Response): Promise<Response> {
@@ -72,8 +81,18 @@ export async function verifyOtp(req: Request, res: Response): Promise<Response> 
 }
 
 export async function logout(_req: Request, res: Response): Promise<Response> {
-  res.clearCookie(AUTH_COOKIE_NAME, { path: '/' });
+  clearAuthCookie(res);
   return sendSuccess(res, { loggedOut: true });
+}
+
+export async function refresh(req: Request, res: Response): Promise<Response> {
+  const data = await authService.refreshSession(req.user!.userId);
+  setAuthCookie(res, data.token);
+  return sendSuccess(res, {
+    user: data.user,
+    profile: data.profile,
+    needsTermsAcceptance: data.needsTermsAcceptance,
+  });
 }
 
 export async function me(req: Request, res: Response): Promise<Response> {

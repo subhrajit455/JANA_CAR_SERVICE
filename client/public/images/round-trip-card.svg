@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 120" fill="none">
+  <!-- Subtle return loop backdrop -->
+  <path d="M44 36C64 16 118 14 146 30" stroke="#F4B400" stroke-width="4" stroke-linecap="round" stroke-dasharray="6 6"/>
+  <path d="M142 22L151 31L139 34" fill="#F4B400"/>
+  <!-- Shadow -->
+  <ellipse cx="132" cy="103" rx="84" ry="7" fill="#14213D" fill-opacity="0.12"/>
+  <!-- Woman traveler on left -->
+  <circle cx="48" cy="40" r="10" fill="#2A1D18"/>
+  <circle cx="48" cy="42" r="8.5" fill="#D99B78"/>
+  <path d="M39 40C40 34 55 34 56 41C53 38 43 38 39 40Z" fill="#1E293B"/>
+  <path d="M35 56C35 51 40 49 48 49C56 49 61 51 61 56L63 82H33L35 56Z" fill="#F4B400"/>
+  <path d="M39 82H46V101H39V82ZM50 82H57V101H50V82Z" fill="#14213D"/>
+  <!-- Man traveler beside car -->
+  <circle cx="76" cy="36" r="8.5" fill="#D2916C"/>
+  <path d="M68 34C69 27 83 27 84 35C80 32 71 32 68 34Z" fill="#14213D"/>
+  <path d="M64 49C64 45 69 44 76 44C83 44 88 45 88 49L89 76H63L64 49Z" fill="#14213D"/>
+  <path d="M74 44H78V62L76 64L74 62V44Z" fill="#F4B400"/>
+  <path d="M67 76H74V101H67V76ZM78 76H85V101H78V76Z" fill="#1E293B"/>
+  <!-- Sleek White/Navy/Yellow SUV/Hatchback -->
+  <path d="M98 76L111 50C114 44 120 41 128 41H174C183 41 190 45 196 54L214 63C219 65 222 70 222 76V89C222 92 219 94 216 94H101C97 94 95 91 95 87V81C95 78 96 77 98 76Z" fill="#FFFFFF" stroke="#14213D" stroke-width="2.5"/>
+  <path d="M116 51H147V63H108L116 51Z" fill="#CBD5E1" stroke="#14213D" stroke-width="1.5"/>
+  <path d="M153 51H175C180 51 184 54 188 63H153V51Z" fill="#CBD5E1" stroke="#14213D" stroke-width="1.5"/>
+  <path d="M96 81H221V88H96V81Z" fill="#14213D"/>
+  <path d="M104 75H196" stroke="#F4B400" stroke-width="3.5" stroke-linecap="round"/>
+  <rect x="208" y="75" width="12" height="5" rx="2" fill="#F4B400"/>
+  <!-- Wheels -->
+  <circle cx="126" cy="94" r="11" fill="#14213D"/>
+  <circle cx="126" cy="94" r="5.5" fill="#E2E8F0"/>
+  <circle cx="195" cy="94" r="11" fill="#14213D"/>
+  <circle cx="195" cy="94" r="5.5" fill="#E2E8F0"/>
+</svg>

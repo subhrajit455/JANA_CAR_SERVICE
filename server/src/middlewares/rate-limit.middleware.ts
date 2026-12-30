@@ -30,3 +30,18 @@ export const otpRateLimiter = rateLimit({
     },
   },
 });
+
+export const mapsRateLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: ENV.NODE_ENV === 'test' ? 1000 : 120,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: {
+    success: false,
+    data: null,
+    error: {
+      message: 'Too many map requests. Please wait a moment and try again.',
+      code: 'RATE_LIMITED',
+    },
+  },
+});

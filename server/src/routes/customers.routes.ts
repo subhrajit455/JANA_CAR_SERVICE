@@ -27,13 +27,19 @@ router.patch(
 router.get('/cars', asyncHandler(customerController.listCars));
 router.post(
   '/cars',
-  uploadMiddleware.single('photo'),
+  uploadMiddleware.fields([
+    { name: 'photos', maxCount: 3 },
+    { name: 'photo', maxCount: 1 },
+  ]),
   validateBody(carSchema),
   asyncHandler(customerController.createCar),
 );
 router.put(
   '/cars/:carId',
-  uploadMiddleware.single('photo'),
+  uploadMiddleware.fields([
+    { name: 'photos', maxCount: 3 },
+    { name: 'photo', maxCount: 1 },
+  ]),
   validateBody(carSchema),
   asyncHandler(customerController.updateCar),
 );
@@ -52,5 +58,7 @@ router.get(
   validateQuery(searchDriversQuerySchema),
   asyncHandler(customerController.searchDrivers),
 );
+
+router.get('/drivers/:driverId', asyncHandler(customerController.getDriverDetails));
 
 export default router;

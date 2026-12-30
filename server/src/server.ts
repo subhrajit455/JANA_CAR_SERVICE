@@ -1,11 +1,19 @@
 import { createApp } from './app.js';
 import { connectDatabase } from './config/db.js';
 import { ENV } from './config/env.js';
+import { expireUnansweredConfirmedBookings } from './services/booking.service.js';
 import { getPlatformSettings } from './services/settings.service.js';
 
 async function bootstrap() {
   await connectDatabase();
   await getPlatformSettings();
+
+  const expiryTimer = setInterval(() => {
+    void expireUnansweredConfirmedBookings().catch((err) => {
+      console.error('Background booking expiry check failed:', err);
+    });
+  }, 60 * 1000);
+  expiryTimer.unref();
 
   const app = createApp();
   app.listen(ENV.PORT, () => {

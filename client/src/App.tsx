@@ -17,9 +17,12 @@ import { AdminToolsPage } from '@/pages/admin/AdminToolsPage';
 import { CustomerBookingDetailPage } from '@/pages/customer/CustomerBookingDetailPage';
 import { CustomerBookingsPage } from '@/pages/customer/CustomerBookingsPage';
 import { CustomerCarsPage } from '@/pages/customer/CustomerCarsPage';
+import { CustomerDriverDetailPage } from '@/pages/customer/CustomerDriverDetailPage';
 import { CustomerProfilePage } from '@/pages/customer/CustomerProfilePage';
 import { CustomerSavedPlacesPage } from '@/pages/customer/CustomerSavedPlacesPage';
+import { PlanYourRidePage } from '@/pages/customer/PlanYourRidePage';
 import { SearchDriversPage } from '@/pages/customer/SearchDriversPage';
+import { SelectCarPage } from '@/pages/customer/SelectCarPage';
 import { DriverDashboardPage } from '@/pages/driver/DriverDashboardPage';
 import { DriverLedgerPage } from '@/pages/driver/DriverLedgerPage';
 import { DriverProfilePage } from '@/pages/driver/DriverProfilePage';
@@ -64,6 +67,32 @@ export function App() {
               <Route path="/register/driver" element={<DriverRegisterPage />} />
               <Route path="/terms" element={<TermsPage />} />
               <Route path="/terms/:audience" element={<TermsPage />} />
+
+              {/* Full-bleed mobile-first customer flow routes */}
+              <Route
+                path="/customer/plan-ride"
+                element={
+                  <ProtectedRoute allowedRoles={['customer']}>
+                    <PlanYourRidePage />
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/customer/select-car"
+                element={
+                  <ProtectedRoute allowedRoles={['customer']}>
+                    <SelectCarPage />
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/customer/drivers/:driverId"
+                element={
+                  <ProtectedRoute allowedRoles={['customer']}>
+                    <CustomerDriverDetailPage />
+                  </ProtectedRoute>
+                }
+              />
 
               {/* Customer routes */}
               <Route

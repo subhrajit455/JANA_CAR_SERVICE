@@ -168,10 +168,16 @@ export async function createBooking(params: {
   if (driverProfile.status !== 'approved' || !driverProfile.isOnline) {
     throw new AppError('Driver is not currently available', 400, 'DRIVER_UNAVAILABLE');
   }
+  if (new Date(driverProfile.licenceExpiry).getTime() <= Date.now()) {
+    throw new AppError('Driver licence has expired', 400, 'DRIVER_LICENCE_EXPIRED');
+  }
 
   const start = new Date(params.startTime);
   if (Number.isNaN(start.getTime())) {
     throw new AppError('Invalid start time', 400, 'INVALID_DATE');
+  }
+  if (start.getTime() < Date.now() - 60 * 1000) {
+    throw new AppError('Pickup date and time must be in the future', 400, 'PAST_START_TIME');
   }
 
   const pricing = calculateTripPricing({
@@ -540,13 +546,23 @@ export async function confirmBalancePaid(params: {
     session.endSession();
   }
 
-  await notifyUser({
-    userId: String(booking.customerId),
-    title: 'Balance Payment Received',
-    message: `Driver confirmed receipt of ₹${(booking.balancePaise / 100).toFixed(2)} for ${booking.bookingCode}.`,
-    type: 'payment_received',
-    bookingId: String(booking._id),
-  });
+  await Promise.all([
+    notifyUser({
+      userId: String(booking.customerId),
+      title: 'Balance Payment Received',
+      message: `Driver confirmed receipt of ₹${(booking.balancePaise / 100).toFixed(2)} for ${booking.bookingCode}.`,
+      type: 'payment_received',
+      bookingId: String(booking._id),
+    }),
+    notifyUser({
+      userId: String(booking.driverId),
+      title: 'Trip Payment Recorded',
+      message: `Balance ₹${(booking.balancePaise / 100).toFixed(2)} (${params.mode.toUpperCase()}) recorded for ${booking.bookingCode}.`,
+      type: 'payment_received',
+      bookingId: String(booking._id),
+      sendWhatsApp: false,
+    }),
+  ]);
 
   return booking;
 }
@@ -629,6 +645,74 @@ export async function cancelBooking(params: {
   return booking;
 }
 
+const POST_TRIP_CONTACT_WINDOW_MS = 30 * 60 * 1000;
+
+function canExposeDriverContact(booking: {
+  status: string;
+  actualEndTime?: Date | string | null;
+  expectedEndTime?: Date | string | null;
+  updatedAt?: Date | string | null;
+}): boolean {
+  if (['CONFIRMED', 'ACCEPTED', 'STARTED'].includes(booking.status)) {
+    return true;
+  }
+  if (['ENDED', 'PAID', 'SETTLED'].includes(booking.status)) {
+    const completedAt = booking.actualEndTime ?? booking.updatedAt ?? booking.expectedEndTime;
+    if (!completedAt) return false;
+    return Date.now() - new Date(completedAt).getTime() <= POST_TRIP_CONTACT_WINDOW_MS;
+  }
+  return false;
+}
+
+function buildCustomerDriverSummary(params: {
+  booking: {
+    status: string;
+    actualEndTime?: Date | string | null;
+    expectedEndTime?: Date | string | null;
+    updatedAt?: Date | string | null;
+    liveLocation?: { type: 'Point'; coordinates: [number, number] };
+  };
+  driverUser: { _id: unknown; name: string; phone?: string };
+  driverProfile: {
+    photoPath?: string;
+    ratingAvg?: number;
+    ratingCount?: number;
+    licenceExpiry?: Date;
+    upiId?: string;
+    location?: { type: 'Point'; coordinates: [number, number] };
+  } | null;
+}) {
+  const { booking, driverUser, driverProfile } = params;
+  const isConfirmedOrLater = [
+    'CONFIRMED',
+    'ACCEPTED',
+    'STARTED',
+    'ENDED',
+    'PAID',
+    'SETTLED',
+  ].includes(booking.status);
+  const exposeContact = canExposeDriverContact(booking);
+
+  return {
+    _id: driverUser._id,
+    name: driverUser.name,
+    photoPath: driverProfile?.photoPath,
+    ratingAvg: driverProfile?.ratingAvg ?? 0,
+    ratingCount: driverProfile?.ratingCount ?? 0,
+    licenceVerified: true,
+    ...(isConfirmedOrLater
+      ? {
+          ...(exposeContact ? { phone: driverUser.phone } : {}),
+          licenceExpiry: driverProfile?.licenceExpiry,
+          ...(booking.status === 'ENDED' ? { upiId: driverProfile?.upiId } : {}),
+          ...(exposeContact
+            ? { liveLocation: booking.liveLocation ?? driverProfile?.location }
+            : {}),
+        }
+      : {}),
+  };
+}
+
 export async function getBookingByIdForUser(params: {
   bookingId: string;
   userId: string;
@@ -674,15 +758,6 @@ export async function getBookingByIdForUser(params: {
   }
 
   if (params.role === 'customer') {
-    const isConfirmedOrLater = [
-      'CONFIRMED',
-      'ACCEPTED',
-      'STARTED',
-      'ENDED',
-      'PAID',
-      'SETTLED',
-    ].includes(booking.status);
-
     return {
       ...booking,
       markupPaise: undefined,
@@ -690,22 +765,11 @@ export async function getBookingByIdForUser(params: {
       otpCode: ['CONFIRMED', 'ACCEPTED', 'STARTED'].includes(booking.status)
         ? booking.otpCode
         : undefined,
-      driver: {
-        _id: drvObj._id,
-        name: drvObj.name,
-        photoPath: driverProfile?.photoPath,
-        ratingAvg: driverProfile?.ratingAvg ?? 0,
-        ratingCount: driverProfile?.ratingCount ?? 0,
-        licenceVerified: true,
-        ...(isConfirmedOrLater
-          ? {
-              phone: drvObj.phone,
-              licenceExpiry: driverProfile?.licenceExpiry,
-              upiId: driverProfile?.upiId,
-              liveLocation: booking.liveLocation ?? driverProfile?.location,
-            }
-          : {}),
-      },
+      driver: buildCustomerDriverSummary({
+        booking,
+        driverUser: drvObj,
+        driverProfile,
+      }),
       driverId: String(drvObj._id),
       payments,
       review,
@@ -745,38 +809,19 @@ export async function listCustomerBookings(customerId: string) {
   }
 
   return bookings.map((b) => {
-    const isConfirmedOrLater = [
-      'CONFIRMED',
-      'ACCEPTED',
-      'STARTED',
-      'ENDED',
-      'PAID',
-      'SETTLED',
-    ].includes(b.status);
     const driverObj = b.driverId as unknown as { _id: unknown; name: string; phone?: string };
-    const profile = profileMap.get(String(driverObj._id));
+    const profile = profileMap.get(String(driverObj._id)) ?? null;
 
     return {
       ...b,
       markupPaise: undefined,
       amountDuePaise: undefined,
       otpCode: ['CONFIRMED', 'ACCEPTED', 'STARTED'].includes(b.status) ? b.otpCode : undefined,
-      driver: {
-        _id: driverObj._id,
-        name: driverObj.name,
-        photoPath: profile?.photoPath,
-        ratingAvg: profile?.ratingAvg ?? 0,
-        ratingCount: profile?.ratingCount ?? 0,
-        licenceVerified: true,
-        ...(isConfirmedOrLater
-          ? {
-              phone: driverObj.phone,
-              licenceExpiry: profile?.licenceExpiry,
-              upiId: profile?.upiId,
-              liveLocation: b.liveLocation ?? profile?.location,
-            }
-          : {}),
-      },
+      driver: buildCustomerDriverSummary({
+        booking: b,
+        driverUser: driverObj,
+        driverProfile: profile,
+      }),
       driverId: String(driverObj._id),
       payments: paymentsByBooking.get(String(b._id)) ?? [],
       review: reviewMap.get(String(b._id)) ?? null,

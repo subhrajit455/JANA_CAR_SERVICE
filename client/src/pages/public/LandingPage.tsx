@@ -8,10 +8,17 @@ export function LandingPage() {
       <header className="border-b border-[#14213D] bg-[#14213D] text-white">
         <div className="mx-auto flex max-w-[1200px] items-center justify-between px-4 py-3">
           <div className="flex items-center gap-2.5">
-            <div className="flex h-9 w-9 items-center justify-center rounded-[8px] bg-[#F4B400] font-mono text-base font-bold text-[#14213D]">
-              J
+            <img
+              src="/images/jana-logo.jpg"
+              alt="Jana Car Service logo"
+              className="h-10 w-10 rounded-[10px] border border-white/20 object-cover shadow-xs"
+            />
+            <div>
+              <p className="text-base font-bold leading-tight tracking-tight">Jana Car Service</p>
+              <p className="text-[10px] font-semibold uppercase tracking-wider text-[#F4B400]">
+                Verified Chauffeurs
+              </p>
             </div>
-            <span className="text-base font-bold tracking-tight">Jana Car Service</span>
           </div>
           <div className="flex items-center gap-2">
             <Link

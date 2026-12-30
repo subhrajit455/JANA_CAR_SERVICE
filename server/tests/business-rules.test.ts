@@ -1,6 +1,13 @@
 import crypto from 'node:crypto';
 import request from 'supertest';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+
+vi.hoisted(() => {
+  process.env.PAYMENT_PROVIDER = 'mock';
+  process.env.RAZORPAY_KEY_SECRET =
+    process.env.RAZORPAY_KEY_SECRET || 'rzp_test_unit_secret_123456';
+});
+
 import { createApp } from '../src/app.js';
 import { connectDatabase, disconnectDatabase } from '../src/config/db.js';
 import { AcceptanceModel } from '../src/models/acceptance.model.js';
@@ -445,6 +452,21 @@ describe('Jana Car Service — Brief VAIS/DEV-29-12/2026-001 Full Backend Tests'
       expect(paidBooking.status).toBe('PAID');
       expect(paidBooking.balanceMode).toBe('cash');
 
+      // Driver phone visible within 30 mins of completion, then hidden after 30 mins
+      const detailWithin30Res = await request(app)
+        .get(`/api/v1/bookings/${String(booking._id)}`)
+        .set('Cookie', custCookie);
+      expect(detailWithin30Res.body.data.driver.phone).toBe('9123456789');
+
+      await BookingModel.updateOne(
+        { _id: booking._id },
+        { $set: { actualEndTime: new Date(Date.now() - 31 * 60 * 1000) } },
+      );
+      const detailAfter30Res = await request(app)
+        .get(`/api/v1/bookings/${String(booking._id)}`)
+        .set('Cookie', custCookie);
+      expect(detailAfter30Res.body.data.driver.phone).toBeUndefined();
+
       // 8. Settlement
       expect(await getDriverNetDuePaise(String(driverUser._id))).toBe(4000);
       await recordDriverSettlement({
@@ -457,6 +479,142 @@ describe('Jana Car Service — Brief VAIS/DEV-29-12/2026-001 Full Backend Tests'
         settledDate: new Date(),
       });
       expect(await getDriverNetDuePaise(String(driverUser._id))).toBe(0);
+      const settledBooking = await BookingModel.findById(booking._id).lean();
+      expect(settledBooking?.status).toBe('SETTLED');
+
+      // 9. Auth session refresh & payment failure + retry tracking
+      const refreshRes = await request(app)
+        .post('/api/v1/auth/refresh')
+        .set('Cookie', custCookie);
+      expect(refreshRes.status).toBe(200);
+      expect(refreshRes.body.data.user._id).toBe(customerId);
+
+      const retryBooking = await createBooking({
+        customerId,
+        driverId: String(driverUser._id),
+        carId,
+        tripType: 'single',
+        pickupAddress: 'Park Street, Kolkata',
+        lat: 22.555,
+        lng: 88.352,
+        dropAddress: 'New Town, Kolkata',
+        dropLat: 22.58,
+        dropLng: 88.45,
+        startTime: new Date(start.getTime() + 6 * 60 * 60 * 1000).toISOString(),
+        expectedHours: 2,
+      });
+
+      const order1 = await request(app)
+        .post('/api/v1/payments/orders')
+        .set('Cookie', custCookie)
+        .send({ bookingId: String(retryBooking._id) });
+      const retryOrderId = order1.body.data.orderId as string;
+
+      // Simulate failed payment webhook
+      await request(app).post('/api/v1/webhooks/razorpay').send({
+        event: 'payment.failed',
+        event_id: 'evt_fail_2001',
+        payload: {
+          payment: {
+            entity: {
+              id: 'pay_fail_2001',
+              order_id: retryOrderId,
+              amount: retryBooking.advancePaise,
+              error_description: 'Insufficient balance',
+            },
+          },
+        },
+      });
+
+      const adminFailNotifs = await NotificationModel.countDocuments({
+        userId: adminUser._id,
+        type: 'failed_payment',
+      });
+      expect(adminFailNotifs).toBe(1);
+
+      // Retry payment order & capture succeeds cleanly without leaving dangling pending row
+      await request(app)
+        .post('/api/v1/payments/orders')
+        .set('Cookie', custCookie)
+        .send({ bookingId: String(retryBooking._id) });
+
+      await request(app).post('/api/v1/webhooks/razorpay').send({
+        event: 'payment.captured',
+        event_id: 'evt_ok_2002',
+        payload: {
+          payment: {
+            entity: {
+              id: 'pay_ok_2002',
+              order_id: retryOrderId,
+              amount: retryBooking.advancePaise,
+            },
+          },
+        },
+      });
+
+      const pendingAfterRetry = await PaymentModel.countDocuments({
+        bookingId: retryBooking._id,
+        status: 'pending',
+      });
+      const paidAfterRetry = await PaymentModel.countDocuments({
+        bookingId: retryBooking._id,
+        status: 'paid',
+      });
+      expect(pendingAfterRetry).toBe(0);
+      expect(paidAfterRetry).toBe(1);
+
+      // 10. Verify Razorpay Checkout signature endpoint (/payments/verify)
+      const checkoutBooking = await createBooking({
+        customerId,
+        driverId: String(driverUser._id),
+        carId,
+        tripType: 'single',
+        pickupAddress: 'Park Street, Kolkata',
+        lat: 22.555,
+        lng: 88.352,
+        dropAddress: 'Salt Lake, Kolkata',
+        dropLat: 22.579,
+        dropLng: 88.434,
+        startTime: new Date(start.getTime() + 10 * 60 * 60 * 1000).toISOString(),
+        expectedHours: 2,
+      });
+
+      const order3 = await request(app)
+        .post('/api/v1/payments/orders')
+        .set('Cookie', custCookie)
+        .send({ bookingId: String(checkoutBooking._id) });
+      const checkoutOrderId = order3.body.data.orderId as string;
+      const checkoutPaymentId = 'pay_test_rzp_9001';
+
+      const badVerify = await request(app)
+        .post('/api/v1/payments/verify')
+        .set('Cookie', custCookie)
+        .send({
+          bookingId: String(checkoutBooking._id),
+          razorpay_order_id: checkoutOrderId,
+          razorpay_payment_id: checkoutPaymentId,
+          razorpay_signature: 'invalid_sig',
+        });
+      expect(badVerify.status).toBe(400);
+
+      const validSig = crypto
+        .createHmac('sha256', process.env.RAZORPAY_KEY_SECRET!)
+        .update(`${checkoutOrderId}|${checkoutPaymentId}`)
+        .digest('hex');
+
+      const goodVerify = await request(app)
+        .post('/api/v1/payments/verify')
+        .set('Cookie', custCookie)
+        .send({
+          bookingId: String(checkoutBooking._id),
+          razorpay_order_id: checkoutOrderId,
+          razorpay_payment_id: checkoutPaymentId,
+          razorpay_signature: validSig,
+        });
+      expect(goodVerify.status).toBe(200);
+      const confirmedByCheckout = await BookingModel.findById(checkoutBooking._id).lean();
+      expect(confirmedByCheckout?.status).toBe('CONFIRMED');
+      expect(confirmedByCheckout?.razorpayPaymentId).toBe(checkoutPaymentId);
     });
   });
 

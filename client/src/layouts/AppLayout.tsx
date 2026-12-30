@@ -1,4 +1,5 @@
 import {
+  Bookmark,
   Car,
   ClipboardList,
   CreditCard,
@@ -19,6 +20,7 @@ import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { NotificationBell } from '@/components/shared/NotificationBell';
 import { Avatar } from '@/components/ui/Primitives';
 import { useAuth } from '@/context/AuthContext';
+import { useMediaQuery } from '@/hooks/useMediaQuery';
 import { cn } from '@/utils/cn';
 
 interface NavItem {
@@ -32,6 +34,7 @@ export function AppLayout({ children }: { children: ReactNode }) {
   const location = useLocation();
   const navigate = useNavigate();
   const [adminDrawerOpen, setAdminDrawerOpen] = useState(false);
+  const isMobile = useMediaQuery('(max-width: 767px)');
 
   const handleLogout = async () => {
     await logout();
@@ -44,7 +47,7 @@ export function AppLayout({ children }: { children: ReactNode }) {
           { to: '/customer/search', label: 'Book Driver', icon: <MapPin className="h-5 w-5" /> },
           { to: '/customer/bookings', label: 'Bookings', icon: <ClipboardList className="h-5 w-5" /> },
           { to: '/customer/cars', label: 'My Cars', icon: <Car className="h-5 w-5" /> },
-          { to: '/customer/places', label: 'Places', icon: <MapPin className="h-5 w-5" /> },
+          { to: '/customer/places', label: 'Places', icon: <Bookmark className="h-5 w-5" /> },
           { to: '/customer/profile', label: 'Profile', icon: <User className="h-5 w-5" /> },
         ]
       : user?.role === 'driver'
@@ -66,6 +69,10 @@ export function AppLayout({ children }: { children: ReactNode }) {
 
   const isAdmin = user?.role === 'admin';
 
+  if (isMobile && user?.role === 'customer' && location.pathname === '/customer/search') {
+    return <>{children}</>;
+  }
+
   if (isAdmin) {
     return (
       <div className="flex h-screen overflow-hidden bg-[#F6F7F9]">
@@ -73,9 +80,11 @@ export function AppLayout({ children }: { children: ReactNode }) {
         <aside className="hidden h-screen shrink-0 border-r border-[#14213D] bg-[#14213D] text-white md:flex md:w-16 md:flex-col lg:w-64">
           <div className="flex h-16 items-center justify-center border-b border-white/10 px-3 lg:justify-start lg:px-5">
             <Link to="/admin/dashboard" className="flex items-center gap-3">
-              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[8px] bg-[#F4B400] font-mono text-base font-bold text-[#14213D]">
-                J
-              </div>
+              <img
+                src="/images/jana-logo.jpg"
+                alt="Jana Car Service"
+                className="h-9 w-9 shrink-0 rounded-[10px] border border-white/15 object-cover shadow-xs"
+              />
               <div className="hidden lg:block">
                 <p className="text-sm font-bold leading-tight text-white">Jana Car Service</p>
                 <p className="text-[11px] font-medium uppercase tracking-wider text-[#F4B400]">
@@ -148,9 +157,11 @@ export function AppLayout({ children }: { children: ReactNode }) {
             <aside className="relative z-10 flex h-full w-64 flex-col bg-[#14213D] text-white">
               <div className="flex h-16 items-center justify-between border-b border-white/10 px-4">
                 <div className="flex items-center gap-2.5">
-                  <div className="flex h-8 w-8 items-center justify-center rounded-[8px] bg-[#F4B400] font-mono text-sm font-bold text-[#14213D]">
-                    J
-                  </div>
+                  <img
+                    src="/images/jana-logo.jpg"
+                    alt="Jana Car Service"
+                    className="h-8 w-8 rounded-[8px] border border-white/15 object-cover"
+                  />
                   <span className="text-sm font-bold">Jana Admin</span>
                 </div>
                 <button
@@ -231,24 +242,26 @@ export function AppLayout({ children }: { children: ReactNode }) {
 
   // Customer & Driver layout
   return (
-    <div className="min-h-screen bg-[#F6F7F9] pb-20 md:pb-0">
-      <header className="sticky top-0 z-30 border-b border-[#14213D] bg-[#14213D] text-white">
-        <div className="mx-auto flex max-w-[1200px] items-center justify-between px-4 py-2.5">
-          <Link to="/" className="flex items-center gap-2.5">
-            <div className="flex h-9 w-9 items-center justify-center rounded-[8px] bg-[#F4B400] font-mono text-base font-bold text-[#14213D]">
-              J
-            </div>
-            <div>
-              <span className="text-sm font-bold tracking-tight sm:text-base">
+    <div className="min-h-screen bg-[#F6F7F9] pb-20 lg:pb-0">
+      <header className="sticky top-0 z-30 border-b border-white/10 bg-gradient-to-r from-[#14213D] via-[#172748] to-[#1d315a] text-white shadow-sm">
+        <div className="mx-auto flex max-w-[1200px] items-center justify-between gap-3 px-4 py-2.5">
+          <Link to="/" className="group flex min-w-0 items-center gap-2.5">
+            <img
+              src="/images/jana-logo.jpg"
+              alt="Jana Car Service logo"
+              className="h-10 w-10 shrink-0 rounded-[10px] border border-white/20 object-cover shadow-xs transition group-hover:scale-[1.03]"
+            />
+            <div className="min-w-0">
+              <p className="truncate text-[15px] font-bold leading-tight tracking-tight text-white sm:text-base">
                 Jana Car Service
-              </span>
-              <span className="ml-2 hidden rounded bg-white/15 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-white sm:inline-block">
-                {user?.role}
-              </span>
+              </p>
+              <p className="text-[10px] font-semibold uppercase tracking-wider text-[#F4B400]">
+                {user?.role === 'driver' ? 'Driver Partner' : 'Verified Chauffeurs'}
+              </p>
             </div>
           </Link>
 
-          <div className="flex items-center gap-2 sm:gap-3">
+          <div className="flex shrink-0 items-center gap-2 sm:gap-3">
             <nav className="hidden items-center gap-1 lg:flex">
               {navItems.map((item) => (
                 <Link
@@ -256,7 +269,7 @@ export function AppLayout({ children }: { children: ReactNode }) {
                   to={item.to}
                   className={cn(
                     'flex min-h-[40px] items-center gap-2 rounded-[8px] px-3 py-1.5 text-sm font-medium transition-colors',
-                    location.pathname === item.to
+                    location.pathname === item.to || location.pathname.startsWith(`${item.to}/`)
                       ? 'bg-[#F4B400] font-semibold text-[#14213D]'
                       : 'text-white/85 hover:bg-white/10',
                   )}
@@ -267,23 +280,17 @@ export function AppLayout({ children }: { children: ReactNode }) {
               ))}
             </nav>
 
-            <div className="rounded-[8px] bg-white text-[#14213D]">
-              <NotificationBell />
-            </div>
+            <NotificationBell tone="dark" />
 
-            <div className="hidden items-center gap-2 sm:flex">
-              <Avatar name={user?.name} size="sm" />
-              <span className="text-xs font-medium text-white/90">{user?.name}</span>
-            </div>
-
-            <button
-              type="button"
-              onClick={handleLogout}
-              className="flex min-h-[40px] items-center gap-1.5 rounded-[8px] border border-white/20 px-2.5 py-1.5 text-xs font-medium text-white hover:bg-white/10"
+            <Link
+              to={user?.role === 'driver' ? '/driver/profile' : '/customer/profile'}
+              className="hidden items-center gap-2 rounded-full border border-white/15 bg-white/10 py-1 pl-1 pr-3 transition hover:bg-white/20 sm:flex"
             >
-              <LogOut className="h-4 w-4" />
-              <span className="hidden sm:inline">Logout</span>
-            </button>
+              <Avatar name={user?.name} size="sm" />
+              <span className="max-w-[120px] truncate text-xs font-semibold text-white">
+                {user?.name}
+              </span>
+            </Link>
           </div>
         </div>
       </header>
@@ -304,32 +311,37 @@ export function AppLayout({ children }: { children: ReactNode }) {
         </div>
       )}
 
-      <div className="mx-auto max-w-[1200px] px-4 py-5">
+      <div className="mx-auto max-w-[1200px] px-3 py-3 sm:px-4 sm:py-5">
         <main className="min-w-0 flex-1">{children}</main>
       </div>
 
       {/* Customer & Driver bottom navigation (< 1024px) */}
-      <nav className="fixed bottom-0 left-0 right-0 z-30 flex justify-around border-t border-slate-200 bg-white py-1 lg:hidden">
-        {navItems.slice(0, 4).map((item) => (
-          <Link
-            key={item.to}
-            to={item.to}
-            className={cn(
-              'flex min-h-[44px] min-w-[60px] flex-col items-center justify-center gap-0.5 px-2 py-1 text-[11px] font-medium',
-              location.pathname === item.to ? 'font-bold text-[#14213D]' : 'text-slate-500',
-            )}
-          >
-            <span
+      <nav className="fixed bottom-0 left-0 right-0 z-30 flex items-stretch justify-around border-t border-slate-200 bg-white px-1 py-1 lg:hidden">
+        {navItems.map((item) => {
+          const isActive =
+            location.pathname === item.to ||
+            location.pathname.startsWith(`${item.to}/`);
+          return (
+            <Link
+              key={item.to}
+              to={item.to}
               className={cn(
-                'rounded-[6px] px-2 py-0.5',
-                location.pathname === item.to && 'bg-[#F4B400] text-[#14213D]',
+                'flex min-h-[44px] min-w-0 flex-1 flex-col items-center justify-center gap-0.5 px-1 py-1 text-[10px] font-medium sm:text-[11px]',
+                isActive ? 'font-bold text-[#14213D]' : 'text-slate-500',
               )}
             >
-              {item.icon}
-            </span>
-            <span className="max-w-[72px] truncate">{item.label}</span>
-          </Link>
-        ))}
+              <span
+                className={cn(
+                  'rounded-[6px] px-2 py-0.5',
+                  isActive && 'bg-[#F4B400] text-[#14213D]',
+                )}
+              >
+                {item.icon}
+              </span>
+              <span className="max-w-full truncate">{item.label}</span>
+            </Link>
+          );
+        })}
       </nav>
     </div>
   );

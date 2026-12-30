@@ -14,6 +14,7 @@ export interface ICar extends Document {
   fuel: FuelType;
   transmission: TransmissionType;
   photoPath?: string;
+  photoPaths?: string[];
   createdAt: Date;
   updatedAt: Date;
 }
@@ -27,6 +28,7 @@ const carSchema = new Schema<ICar>(
     fuel: { type: String, enum: FUEL_TYPES, required: true },
     transmission: { type: String, enum: TRANSMISSION_TYPES, required: true },
     photoPath: { type: String, trim: true },
+    photoPaths: { type: [String], default: [] },
   },
   { timestamps: true, collection: 'cars' },
 );

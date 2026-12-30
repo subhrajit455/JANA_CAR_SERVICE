@@ -11,7 +11,7 @@ export function ProtectedRoute({
   allowedRoles: UserRole[];
   children: ReactNode;
 }) {
-  const { user, loading } = useAuth();
+  const { user, loading, needsTermsAcceptance } = useAuth();
 
   if (loading) return <LoadingSpinner label="Checking session..." />;
   if (!user) return <Navigate to="/login" replace />;
@@ -23,6 +23,9 @@ export function ProtectedRoute({
           ? '/driver/dashboard'
           : '/customer/search';
     return <Navigate to={fallback} replace />;
+  }
+  if (needsTermsAcceptance && (user.role === 'customer' || user.role === 'driver')) {
+    return <Navigate to="/terms" replace />;
   }
   return <>{children}</>;
 }

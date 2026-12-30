@@ -73,6 +73,7 @@ export interface Car {
   fuel: 'petrol' | 'diesel' | 'cng' | 'electric' | 'hybrid';
   transmission: 'manual' | 'automatic';
   photoPath?: string;
+  photoPaths?: string[];
 }
 
 export interface SavedPlace {
@@ -259,6 +260,7 @@ export interface PlatformSettings {
   searchRadiusKm: number;
   adminUpiId: string;
   adminUpiName: string;
+  paymentProvider?: 'mock' | 'razorpay';
 }
 
 export interface DashboardStats {

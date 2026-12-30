@@ -203,16 +203,28 @@ export function NumberPlate({
 }) {
   return (
     <div className="inline-flex flex-col gap-0.5">
-      {label && <span className="text-[11px] font-medium uppercase tracking-wide text-slate-500">{label}</span>}
-      <span
-        className={cn(
-          'inline-flex items-center gap-1.5 rounded-[6px] border-2 border-[#14213D] px-2.5 py-1 font-mono text-sm font-bold tracking-widest uppercase tabular-nums',
-          variant === 'otp' ? 'bg-[#F4B400] text-[#14213D]' : 'bg-white text-[#14213D]',
-        )}
-      >
-        <span className="h-2 w-1 rounded-sm bg-[#14213D]" aria-hidden="true" />
-        {value}
-      </span>
+      {label && (
+        <span className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+          {label}
+        </span>
+      )}
+      {variant === 'otp' ? (
+        <span className="inline-flex items-center gap-1.5 rounded-[6px] border border-[#14213D]/25 bg-[#F4B400] px-2.5 py-1 font-mono text-xs font-extrabold tracking-widest text-[#14213D] uppercase tabular-nums shadow-2xs">
+          {value}
+        </span>
+      ) : (
+        <span className="inline-flex items-stretch overflow-hidden rounded-[6px] border border-[#14213D]/25 bg-[#F8FAFC] shadow-2xs">
+          <span
+            className="flex items-center bg-[#14213D] px-1.5 font-sans text-[9px] font-bold tracking-tight text-[#F4B400]"
+            aria-hidden="true"
+          >
+            IND
+          </span>
+          <span className="px-2 py-0.5 font-mono text-xs font-bold tracking-wider text-[#14213D] uppercase tabular-nums">
+            {value}
+          </span>
+        </span>
+      )}
     </div>
   );
 }
@@ -227,8 +239,8 @@ export function PageHeader({
   action?: ReactNode;
 }) {
   return (
-    <div className="flex flex-wrap items-start justify-between gap-3">
-      <div>
+    <div className="flex items-start justify-between gap-3">
+      <div className="min-w-0 flex-1">
         <h1 className="text-xl font-bold text-[#14213D] sm:text-2xl">{title}</h1>
         {subtitle && <p className="mt-0.5 text-sm text-slate-600">{subtitle}</p>}
       </div>
@@ -282,33 +294,64 @@ export function Stepper({
   currentStep: number;
 }) {
   return (
-    <div className="flex flex-wrap items-center gap-2">
+    <div
+      className="grid w-full gap-1"
+      style={{ gridTemplateColumns: `repeat(${steps.length}, minmax(0, 1fr))` }}
+    >
       {steps.map((label, idx) => {
         const done = idx < currentStep;
         const active = idx === currentStep;
+        const leftCompleted = idx > 0 && idx <= currentStep;
+        const rightCompleted = idx < currentStep;
+
         return (
-          <div key={label} className="flex items-center gap-2">
-            <div
-              className={cn(
-                'flex h-7 w-7 items-center justify-center rounded-full border text-xs font-bold',
-                done
-                  ? 'border-[#1E7F4F] bg-[#1E7F4F] text-white'
-                  : active
-                    ? 'border-[#14213D] bg-[#F4B400] text-[#14213D]'
-                    : 'border-slate-300 bg-white text-slate-400',
-              )}
-            >
-              {done ? '✓' : idx + 1}
+          <div key={label} className="flex min-w-0 flex-col items-center">
+            <div className="flex w-full items-center">
+              <div
+                className={cn(
+                  'h-0.5 flex-1 transition-colors',
+                  idx === 0
+                    ? 'bg-transparent'
+                    : leftCompleted
+                      ? 'bg-[#1E7F4F]'
+                      : 'bg-slate-200',
+                )}
+              />
+              <div
+                className={cn(
+                  'flex h-7 w-7 shrink-0 items-center justify-center rounded-full border text-[11px] font-bold transition-all',
+                  done
+                    ? 'border-[#1E7F4F] bg-[#1E7F4F] text-white'
+                    : active
+                      ? 'border-[#14213D] bg-[#F4B400] text-[#14213D] ring-4 ring-[#F4B400]/25'
+                      : 'border-slate-300 bg-white text-slate-400',
+                )}
+              >
+                {done ? '✓' : idx + 1}
+              </div>
+              <div
+                className={cn(
+                  'h-0.5 flex-1 transition-colors',
+                  idx === steps.length - 1
+                    ? 'bg-transparent'
+                    : rightCompleted
+                      ? 'bg-[#1E7F4F]'
+                      : 'bg-slate-200',
+                )}
+              />
             </div>
             <span
               className={cn(
-                'text-xs font-medium',
-                active ? 'text-[#14213D] font-semibold' : 'text-slate-500',
+                'mt-1.5 w-full truncate text-center text-[10px] leading-tight sm:text-[11px]',
+                done
+                  ? 'font-semibold text-[#1E7F4F]'
+                  : active
+                    ? 'font-bold text-[#14213D]'
+                    : 'font-medium text-slate-400',
               )}
             >
               {label}
             </span>
-            {idx < steps.length - 1 && <span className="text-slate-300">—</span>}
           </div>
         );
       })}
@@ -429,19 +472,25 @@ export function BottomSheet({
 }) {
   if (!open) return null;
   return (
-    <div className="fixed inset-0 z-50 flex items-end justify-center bg-[#14213D]/50 md:items-center md:p-4">
+    <div
+      onClick={onClose}
+      className="fixed inset-0 z-50 flex items-end justify-center bg-[#14213D]/55 backdrop-blur-[2px] md:items-center md:p-4"
+    >
       <div
         role="dialog"
         aria-modal="true"
-        className="max-h-[85vh] w-full overflow-y-auto rounded-t-[16px] border border-slate-200 bg-white p-5 md:max-w-lg md:rounded-[8px]"
+        onClick={(e) => e.stopPropagation()}
+        className="max-h-[88vh] w-full overflow-y-auto rounded-t-[20px] border border-slate-200 bg-white px-4 pb-6 pt-3 shadow-2xl sm:p-5 md:max-w-lg md:rounded-[14px]"
+        style={{ paddingBottom: 'calc(1.25rem + env(safe-area-inset-bottom))' }}
       >
-        <div className="mb-4 flex items-center justify-between border-b border-slate-200 pb-3">
-          <h3 className="text-base font-semibold text-[#14213D]">{title}</h3>
+        <div className="mx-auto mb-3 h-1 w-10 rounded-full bg-slate-300 md:hidden" />
+        <div className="mb-4 flex items-center justify-between border-b border-slate-100 pb-3">
+          <h3 className="text-base font-bold text-[#14213D]">{title}</h3>
           <button
             type="button"
             onClick={onClose}
             aria-label="Close"
-            className="min-h-[36px] min-w-[36px] rounded-[8px] text-sm text-slate-500 hover:bg-slate-100"
+            className="flex h-9 w-9 items-center justify-center rounded-full bg-slate-100 text-sm font-semibold text-slate-600 transition hover:bg-slate-200"
           >
             ✕
           </button>

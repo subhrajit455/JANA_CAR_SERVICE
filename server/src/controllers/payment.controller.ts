@@ -8,6 +8,40 @@ export async function createOrder(req: Request, res: Response): Promise<Response
   return sendSuccess(res, order, 201);
 }
 
+export async function verifyCheckout(req: Request, res: Response): Promise<Response> {
+  const { bookingId, razorpay_order_id, razorpay_payment_id, razorpay_signature } = req.body as {
+    bookingId: string;
+    razorpay_order_id: string;
+    razorpay_payment_id: string;
+    razorpay_signature: string;
+  };
+  const result = await paymentService.verifyRazorpayCheckoutPayment({
+    customerId: req.user!.userId,
+    bookingId,
+    razorpayOrderId: razorpay_order_id,
+    razorpayPaymentId: razorpay_payment_id,
+    razorpaySignature: razorpay_signature,
+  });
+  return sendSuccess(res, result);
+}
+
+export async function recordFailure(req: Request, res: Response): Promise<Response> {
+  const { bookingId, orderId, paymentId, reason } = req.body as {
+    bookingId: string;
+    orderId: string;
+    paymentId?: string;
+    reason?: string;
+  };
+  const result = await paymentService.recordRazorpayCheckoutFailure({
+    customerId: req.user!.userId,
+    bookingId,
+    orderId,
+    paymentId,
+    reason,
+  });
+  return sendSuccess(res, result);
+}
+
 export async function razorpayWebhook(req: Request, res: Response): Promise<Response> {
   const rawBody =
     (req as Request & { rawBody?: Buffer }).rawBody ?? Buffer.from(JSON.stringify(req.body));

@@ -8,6 +8,39 @@ export const api = axios.create({
   withCredentials: true,
 });
 
+let unauthorizedHandler: ((reason?: 'UNAUTHORIZED' | 'ACCOUNT_BLOCKED') => void) | null = null;
+
+export function setUnauthorizedHandler(
+  handler: ((reason?: 'UNAUTHORIZED' | 'ACCOUNT_BLOCKED') => void) | null,
+): void {
+  unauthorizedHandler = handler;
+}
+
+api.interceptors.response.use(
+  (response) => response,
+  (error: unknown) => {
+    if (axios.isAxiosError(error)) {
+      const status = error.response?.status;
+      const url = error.config?.url ?? '';
+      const code = (error.response?.data as ApiEnvelope<unknown> | undefined)?.error?.code;
+      const isAuthBootstrapOrLogin =
+        url.includes('/auth/me') ||
+        url.includes('/auth/login') ||
+        url.includes('/auth/otp/') ||
+        url.includes('/auth/register/') ||
+        url.includes('/auth/logout');
+
+      if (
+        !isAuthBootstrapOrLogin &&
+        (status === 401 || (status === 403 && code === 'ACCOUNT_BLOCKED'))
+      ) {
+        unauthorizedHandler?.(code === 'ACCOUNT_BLOCKED' ? 'ACCOUNT_BLOCKED' : 'UNAUTHORIZED');
+      }
+    }
+    return Promise.reject(error);
+  },
+);
+
 export interface ApiEnvelope<T> {
   success: boolean;
   data: T;

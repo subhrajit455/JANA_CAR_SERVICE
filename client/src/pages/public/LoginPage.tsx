@@ -1,13 +1,13 @@
 import { useState, type FormEvent } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
-import { Button, Card, ErrorAlert, Input, NumberPlate } from '@/components/ui/Primitives';
+import { Link, Navigate, useNavigate } from 'react-router-dom';
+import { Button, Card, ErrorAlert, Input, LoadingSpinner, NumberPlate } from '@/components/ui/Primitives';
 import { useAuth } from '@/context/AuthContext';
 import { useToast } from '@/context/ToastContext';
 import { api, extractApiError } from '@/services/api';
 import type { User } from '@/types/api.types';
 
 export function LoginPage() {
-  const { setSessionUser, refreshUser } = useAuth();
+  const { user, loading, needsTermsAcceptance, setSessionUser, refreshUser } = useAuth();
   const { showToast } = useToast();
   const navigate = useNavigate();
 
@@ -63,11 +63,13 @@ export function LoginPage() {
         ...(name.trim() ? { name: name.trim() } : {}),
       });
       setSessionUser(res.data.data.user, res.data.data.needsTermsAcceptance);
-      await refreshUser();
-      if (res.data.data.needsTermsAcceptance) {
-        navigate('/terms');
+      const refreshed = await refreshUser();
+      const finalNeedsTerms =
+        refreshed?.needsTermsAcceptance ?? res.data.data.needsTermsAcceptance;
+      if (finalNeedsTerms) {
+        navigate('/terms', { replace: true });
       } else {
-        navigate('/customer/search');
+        navigate('/customer/search', { replace: true });
       }
     } catch (err) {
       setError(extractApiError(err));
@@ -90,17 +92,25 @@ export function LoginPage() {
 
     setPasswordLoading(true);
     try {
-      const res = await api.post<{ success: boolean; data: { user: User } }>('/auth/login', {
+      const res = await api.post<{
+        success: boolean;
+        data: { user: User; needsTermsAcceptance?: boolean };
+      }>('/auth/login', {
         identifier: identifier.trim(),
         password,
       });
       const loggedInUser = res.data.data.user;
-      setSessionUser(loggedInUser, false);
-      await refreshUser();
+      const needsTerms = Boolean(res.data.data.needsTermsAcceptance);
+      setSessionUser(loggedInUser, needsTerms);
+      const refreshed = await refreshUser();
+      const finalUser = refreshed?.user ?? loggedInUser;
+      const finalNeedsTerms = refreshed?.needsTermsAcceptance ?? needsTerms;
 
-      if (loggedInUser.role === 'admin') {
+      if (finalNeedsTerms && finalUser.role !== 'admin') {
+        navigate('/terms', { replace: true });
+      } else if (finalUser.role === 'admin') {
         navigate('/admin/dashboard', { replace: true });
-      } else if (loggedInUser.role === 'driver') {
+      } else if (finalUser.role === 'driver') {
         navigate('/driver/dashboard', { replace: true });
       } else {
         navigate('/customer/search', { replace: true });
@@ -119,14 +129,33 @@ export function LoginPage() {
     setPassword(pass);
   };
 
+  if (loading) {
+    return <LoadingSpinner label="Checking session..." />;
+  }
+
+  if (user) {
+    if (needsTermsAcceptance && user.role !== 'admin') {
+      return <Navigate to="/terms" replace />;
+    }
+    const home =
+      user.role === 'admin'
+        ? '/admin/dashboard'
+        : user.role === 'driver'
+          ? '/driver/dashboard'
+          : '/customer/search';
+    return <Navigate to={home} replace />;
+  }
+
   return (
     <div className="flex min-h-screen items-center justify-center bg-[#F6F7F9] px-4 py-10">
       <div className="w-full max-w-md space-y-5">
         <div className="text-center">
           <Link to="/" className="inline-flex items-center gap-2">
-            <div className="flex h-11 w-11 items-center justify-center rounded-[8px] bg-[#14213D] font-mono text-xl font-bold text-[#F4B400]">
-              J
-            </div>
+            <img
+              src="/images/jana-logo.jpg"
+              alt="Jana Car Service"
+              className="h-14 w-14 rounded-[14px] border border-[#14213D]/15 object-cover shadow-sm"
+            />
           </Link>
           <h1 className="mt-3 text-2xl font-bold text-[#14213D]">Sign in to Jana</h1>
           <p className="mt-1 text-sm text-slate-600">

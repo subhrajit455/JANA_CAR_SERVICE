@@ -19,6 +19,7 @@ export const carSchema = z.object({
     .min(4, 'Valid registration number is required'),
   fuel: z.enum(FUEL_TYPES),
   transmission: z.enum(TRANSMISSION_TYPES),
+  existingPhotoPaths: z.string().optional(),
 });
 
 export const savedPlaceSchema = z.object({

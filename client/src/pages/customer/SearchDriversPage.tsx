@@ -2,6 +2,7 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { ArrowUpDown, Filter, Loader2, LocateFixed, MapPin, Star } from 'lucide-react';
 import { useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
+import { DiscoveryMapHome } from '@/components/customer/DiscoveryMapHome';
 import { LocationAutocompleteInput } from '@/components/shared/LocationAutocompleteInput';
 import { MapPicker } from '@/components/shared/MapPicker';
 import { Pagination } from '@/components/ui/Pagination';
@@ -15,19 +16,33 @@ import {
   Input,
   Modal,
   NumberPlate,
-  PageHeader,
   PriceBreakdown,
   Select,
   Skeleton,
   StatusBadge,
 } from '@/components/ui/Primitives';
 import { useToast } from '@/context/ToastContext';
+import { useMediaQuery } from '@/hooks/useMediaQuery';
 import { usePagination } from '@/hooks/usePagination';
 import { api, extractApiError, getPrivateUploadUrl } from '@/services/api';
 import type { Car, NearbyDriver, SavedPlace, TripType } from '@/types/api.types';
+import { formatInr } from '@/utils/format';
 import { resolveFirstPlaceMatch, reverseGeocodePoint } from '@/utils/geocoding';
+import {
+  formatLocalDate,
+  formatLocalTime,
+  isFutureDateTime,
+} from '@/utils/ride-draft';
 
 export function SearchDriversPage() {
+  const isMobile = useMediaQuery('(max-width: 767px)');
+  if (isMobile) {
+    return <DiscoveryMapHome />;
+  }
+  return <DesktopSearchDriversPage />;
+}
+
+function DesktopSearchDriversPage() {
   const navigate = useNavigate();
   const { showToast } = useToast();
   const defaultDate = new Date(Date.now() + 2 * 60 * 60 * 1000);
@@ -42,8 +57,11 @@ export function SearchDriversPage() {
   const [isResolvingSearch, setIsResolvingSearch] = useState(false);
   const resolvedPickupRef = useRef('Park Street, Kolkata');
   const resolvedDropRef = useRef('Salt Lake Sector V, Kolkata');
-  const [date, setDate] = useState(defaultDate.toISOString().slice(0, 10));
-  const [time, setTime] = useState(defaultDate.toTimeString().slice(0, 5));
+  const [date, setDate] = useState(formatLocalDate(defaultDate));
+  const [time, setTime] = useState(formatLocalTime(defaultDate));
+  const minDate = formatLocalDate(new Date());
+  const minTimeForToday = formatLocalTime(new Date(Date.now() + 5 * 60 * 1000));
+  const isDateTimeInFuture = isFutureDateTime(date, time, 1);
   const [expectedHours, setExpectedHours] = useState(4);
   const [selectedCarId, setSelectedCarId] = useState('');
 
@@ -76,7 +94,9 @@ export function SearchDriversPage() {
 
   const activeCarId = selectedCarId || cars[0]?._id || '';
   const selectedCar = cars.find((c) => c._id === activeCarId);
-  const startIso = new Date(`${date}T${time}:00`).toISOString();
+  const startIso = isDateTimeInFuture
+    ? new Date(`${date}T${time}:00`).toISOString()
+    : new Date(Date.now() + 60 * 60 * 1000).toISOString();
 
   const {
     data: drivers = [],
@@ -317,7 +337,7 @@ export function SearchDriversPage() {
         void handleCommitAddress('pickup', val);
       }}
       headerExtra={
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-2">
           <button
             type="button"
             onClick={handleUseCurrentLocation}
@@ -329,16 +349,19 @@ export function SearchDriversPage() {
             ) : (
               <LocateFixed className="h-3 w-3" />
             )}
-            {isLocating ? 'Locating...' : 'Current Location'}
+            <span className="sm:hidden">{isLocating ? '...' : 'Current'}</span>
+            <span className="hidden sm:inline">
+              {isLocating ? 'Locating...' : 'Current Location'}
+            </span>
           </button>
           {savedPlaces.length > 0 && (
             <select
               aria-label="Use saved pickup place"
               value=""
               onChange={(e) => applySavedPlace(e.target.value, 'pickup')}
-              className="rounded text-xs font-medium text-[#14213D] underline"
+              className="rounded-[6px] border border-slate-200 bg-[#F6F7F9] px-2 py-1 text-xs font-medium text-[#14213D]"
             >
-              <option value="">Saved places...</option>
+              <option value="">Saved...</option>
               {savedPlaces.map((p) => (
                 <option key={p._id} value={p._id}>
                   {p.label}
@@ -373,9 +396,9 @@ export function SearchDriversPage() {
             aria-label="Use saved drop place"
             value=""
             onChange={(e) => applySavedPlace(e.target.value, 'drop')}
-            className="rounded text-xs font-medium text-[#14213D] underline"
+            className="rounded-[6px] border border-slate-200 bg-[#F6F7F9] px-2 py-1 text-xs font-medium text-[#14213D]"
           >
-            <option value="">Saved places...</option>
+            <option value="">Saved...</option>
             {savedPlaces.map((p) => (
               <option key={p._id} value={p._id}>
                 {p.label}
@@ -449,16 +472,11 @@ export function SearchDriversPage() {
   );
 
   return (
-    <div className="space-y-5 pb-14 md:pb-0">
-      <PageHeader
-        title="Book a Verified Driver"
-        subtitle="Pick trip type, pickup & drop locations, and your car."
-      />
-
-      <Card>
+    <div className="space-y-4 sm:space-y-5">
+      <Card className="-mx-3 -mt-3 rounded-none border-x-0 border-t-0 p-3 sm:mx-0 sm:mt-0 sm:rounded-[8px] sm:border sm:p-5">
         {/* Map is above the form on mobile (order-1), beside it on desktop (lg:order-2) */}
-        <div className="grid gap-5 lg:grid-cols-2 lg:items-stretch">
-          <div className="order-1 flex flex-col gap-2 lg:order-2 lg:h-full">
+        <div className="grid gap-3 lg:grid-cols-2 lg:items-stretch lg:gap-5">
+          <div className="order-1 flex flex-col gap-1.5 lg:order-2 lg:h-full">
             {pinModeSelector}
             <MapPicker
               lat={pickupCoords.lat}
@@ -469,7 +487,7 @@ export function SearchDriversPage() {
               primaryDetails={pickupAddress}
               secondaryDetails={dropAddress}
               fullscreenControls={fullscreenMapControls}
-              heightClass="h-80 flex-1 lg:min-h-[455px]"
+              heightClass="h-[210px] sm:h-[280px] lg:h-full lg:min-h-[400px] lg:flex-1"
               onLocateCurrent={handleUseCurrentLocation}
               isLocating={isLocating}
               onChange={(lat, lng) => {
@@ -478,19 +496,21 @@ export function SearchDriversPage() {
             />
           </div>
 
-          <div className="order-2 space-y-3 lg:order-1">
-            <div>
-              <label className="mb-1 block text-sm font-medium text-[#14213D]">Trip Type</label>
-              <div className="grid grid-cols-3 gap-2">
+          <div className="order-2 space-y-2.5 lg:order-1">
+            <div className="flex items-center justify-between gap-3">
+              <label className="shrink-0 text-xs font-semibold uppercase tracking-wide text-slate-600">
+                Trip Type
+              </label>
+              <div className="grid max-w-[250px] flex-1 grid-cols-3 gap-1 rounded-[8px] border border-slate-200 bg-[#F6F7F9] p-0.5">
                 {(['single', 'round', 'hourly'] as const).map((t) => (
                   <button
                     key={t}
                     type="button"
                     onClick={() => setTripType(t)}
-                    className={`min-h-[44px] rounded-[8px] border text-sm font-semibold capitalize transition-colors ${
+                    className={`h-7 rounded-[6px] text-xs font-semibold capitalize transition-colors ${
                       tripType === t
-                        ? 'border-[#14213D] bg-[#14213D] text-white'
-                        : 'border-slate-300 bg-white text-[#14213D]'
+                        ? 'bg-[#14213D] text-white shadow-sm'
+                        : 'text-[#14213D] hover:bg-white/70'
                     }`}
                   >
                     {t}
@@ -499,66 +519,124 @@ export function SearchDriversPage() {
               </div>
             </div>
 
-            {pickupLocationField}
-
-            <div className="flex justify-center">
+            <div className="flex items-center gap-2">
+              <div className="min-w-0 flex-1 space-y-2">
+                {pickupLocationField}
+                {dropLocationField}
+              </div>
               <button
                 type="button"
                 onClick={handleSwapLocations}
                 title="Swap Pickup & Drop"
                 aria-label="Swap Pickup & Drop"
-                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-[8px] border border-[#F4B400]/40 bg-[#F4B400]/15 px-3.5 py-1 text-xs font-semibold text-[#14213D] shadow-sm transition hover:bg-[#F4B400]/25 active:scale-[0.98]"
+                className="mt-4 flex h-10 w-9 shrink-0 items-center justify-center rounded-[8px] border border-[#F4B400]/40 bg-[#F4B400]/15 text-[#D99B00] shadow-sm transition hover:bg-[#F4B400]/25 active:scale-95 sm:h-11 sm:w-10"
               >
-                <ArrowUpDown className="h-5 w-5 text-[#D99B00]" strokeWidth={2.4} />
-                <span>Swap Pickup &amp; Drop</span>
+                <ArrowUpDown className="h-4 w-4 sm:h-5 sm:w-5" strokeWidth={2.4} />
               </button>
             </div>
 
-            {dropLocationField}
-
-            <div className="grid grid-cols-2 gap-3">
-              <Input label="Date" type="date" value={date} onChange={(e) => setDate(e.target.value)} />
-              <Input label="Start Time" type="time" value={time} onChange={(e) => setTime(e.target.value)} />
+            <div className="grid grid-cols-2 gap-2 sm:gap-3">
+              <Input
+                label="Date"
+                type="date"
+                min={minDate}
+                value={date}
+                onChange={(e) => {
+                  const nextDate = e.target.value;
+                  if (nextDate && nextDate < minDate) {
+                    showToast('Pickup date must be today or in the future.', 'error');
+                    setDate(minDate);
+                    return;
+                  }
+                  setDate(nextDate);
+                  if (nextDate === minDate && time && !isFutureDateTime(nextDate, time, 1)) {
+                    setTime(minTimeForToday);
+                  }
+                }}
+                className="h-9 min-h-0 px-2.5 py-1 text-xs sm:h-10 sm:px-3 sm:text-sm"
+              />
+              <Input
+                label="Start Time"
+                type="time"
+                min={date === minDate ? minTimeForToday : undefined}
+                value={time}
+                onChange={(e) => {
+                  const nextTime = e.target.value;
+                  setTime(nextTime);
+                  if (date === minDate && nextTime && !isFutureDateTime(date, nextTime, 1)) {
+                    showToast('Please pick a future start time.', 'error');
+                  }
+                }}
+                className="h-9 min-h-0 px-2.5 py-1 text-xs sm:h-10 sm:px-3 sm:text-sm"
+              />
             </div>
 
-            {tripType === 'hourly' && (
-              <Input
-                label="Hours"
-                type="number"
-                min={1}
-                max={72}
-                value={expectedHours}
-                onChange={(e) => setExpectedHours(Number(e.target.value) || 2)}
-              />
+            {!isDateTimeInFuture && (
+              <p className="text-xs font-medium text-[#B3261E]">
+                Pickup date and time must be in the future.
+              </p>
             )}
 
             {cars.length === 0 ? (
-              <div className="rounded-[8px] border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900">
-                Add a car first to request a driver.{' '}
-                <Link to="/customer/cars" className="font-bold underline">
-                  Add Car
-                </Link>
+              <div className="space-y-2">
+                {tripType === 'hourly' && (
+                  <Input
+                    label="Hours"
+                    type="number"
+                    min={1}
+                    max={72}
+                    value={expectedHours}
+                    onChange={(e) => setExpectedHours(Number(e.target.value) || 2)}
+                    className="h-9 min-h-0 px-2.5 py-1 text-xs sm:h-10 sm:px-3 sm:text-sm"
+                  />
+                )}
+                <div className="rounded-[8px] border border-amber-300 bg-amber-50 p-2.5 text-xs text-amber-900">
+                  Add a car first to request a driver.{' '}
+                  <Link to="/customer/cars" className="font-bold underline">
+                    Add Car
+                  </Link>
+                </div>
               </div>
             ) : (
-              <Select
-                label="Your Car"
-                value={activeCarId}
-                onChange={(e) => setSelectedCarId(e.target.value)}
+              <div
+                className={
+                  tripType === 'hourly'
+                    ? 'grid grid-cols-[78px_1fr] gap-2 sm:grid-cols-[96px_1fr] sm:gap-3'
+                    : ''
+                }
               >
-                {cars.map((c) => (
-                  <option key={c._id} value={c._id}>
-                    {c.make} {c.modelName} ({c.registrationNumber}) — {c.transmission}
-                  </option>
-                ))}
-              </Select>
+                {tripType === 'hourly' && (
+                  <Input
+                    label="Hours"
+                    type="number"
+                    min={1}
+                    max={72}
+                    value={expectedHours}
+                    onChange={(e) => setExpectedHours(Number(e.target.value) || 2)}
+                    className="h-9 min-h-0 px-2.5 py-1 text-xs sm:h-10 sm:px-3 sm:text-sm"
+                  />
+                )}
+                <Select
+                  label="Your Car"
+                  value={activeCarId}
+                  onChange={(e) => setSelectedCarId(e.target.value)}
+                  className="h-9 min-h-0 px-2.5 py-1 text-xs sm:h-10 sm:px-3 sm:text-sm"
+                >
+                  {cars.map((c) => (
+                    <option key={c._id} value={c._id}>
+                      {c.make} {c.modelName} ({c.registrationNumber}) — {c.transmission}
+                    </option>
+                  ))}
+                </Select>
+              </div>
             )}
 
-            <div className="hidden pt-1 md:block">
+            <div className="pt-0.5">
               <Button
                 type="button"
-                disabled={isResolvingSearch}
+                disabled={isResolvingSearch || !isDateTimeInFuture}
                 onClick={() => void handleSearchDrivers()}
-                className="w-full"
+                className="min-h-[40px] w-full py-2 text-sm"
               >
                 {isResolvingSearch ? 'Finding Location...' : 'Find Available Drivers'}
               </Button>
@@ -584,7 +662,7 @@ export function SearchDriversPage() {
         </Button>
       </div>
 
-      <Card className="hidden md:block">{filterControls}</Card>
+      <Card className="hidden p-3.5 md:block">{filterControls}</Card>
 
       <BottomSheet
         open={filterSheetOpen}
@@ -602,9 +680,9 @@ export function SearchDriversPage() {
       {error && <ErrorAlert message={extractApiError(error)} />}
 
       {isLoading ? (
-        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+        <div className="grid gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
           {[1, 2, 3].map((i) => (
-            <Skeleton key={i} className="h-56" />
+            <Skeleton key={i} className="h-44" />
           ))}
         </div>
       ) : drivers.length === 0 ? (
@@ -614,45 +692,108 @@ export function SearchDriversPage() {
         />
       ) : (
         <div className="space-y-4">
-          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+          <div className="grid gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
             {paginatedDrivers.map((d) => (
-              <Card key={d.driverId} className="flex flex-col justify-between space-y-4">
-                <div className="flex items-start gap-3">
-                  <Avatar name={d.name} src={getPrivateUploadUrl(d.photoPath)} size="lg" />
+              <div
+                key={d.driverId}
+                role="button"
+                tabIndex={0}
+                onClick={() =>
+                  navigate(`/customer/drivers/${d.driverId}`, {
+                    state: {
+                      driver: d,
+                      date,
+                      time,
+                      expectedHours,
+                      selectedCarId: activeCarId,
+                      tripTypeOverride: tripType,
+                      pickupAddress,
+                      dropAddress,
+                      pickupCoords,
+                      dropCoords,
+                      returnTo: '/customer/search',
+                    },
+                  })
+                }
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    navigate(`/customer/drivers/${d.driverId}`, {
+                      state: {
+                        driver: d,
+                        date,
+                        time,
+                        expectedHours,
+                        selectedCarId: activeCarId,
+                        tripTypeOverride: tripType,
+                        pickupAddress,
+                        dropAddress,
+                        pickupCoords,
+                        dropCoords,
+                        returnTo: '/customer/search',
+                      },
+                    });
+                  }
+                }}
+                className="flex cursor-pointer flex-col justify-between space-y-2.5 rounded-[8px] border border-slate-200 bg-white p-3.5 transition hover:border-[#14213D]/40 focus:outline-none focus:ring-2 focus:ring-[#14213D]/25 sm:p-4"
+              >
+                <div className="flex items-center gap-2.5">
+                  <Avatar name={d.name} src={getPrivateUploadUrl(d.photoPath)} size="md" />
                   <div className="min-w-0 flex-1">
-                    <h3 className="truncate font-semibold text-[#14213D]">{d.name}</h3>
-                    <p className="flex items-center gap-1 text-xs text-slate-600">
-                      <MapPin className="h-3.5 w-3.5 text-[#14213D]" />
-                      {d.area}, {d.city} • {d.distanceKm} km
-                    </p>
-                    <div className="mt-1.5 flex flex-wrap items-center gap-2">
-                      <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#14213D]">
+                    <div className="flex items-center justify-between gap-2">
+                      <h3 className="truncate text-sm font-semibold text-[#14213D]">{d.name}</h3>
+                      <span className="inline-flex shrink-0 items-center gap-1 text-xs font-semibold text-[#14213D]">
                         <Star className="h-3.5 w-3.5 fill-[#F4B400] text-[#F4B400]" />
                         {d.ratingAvg > 0 ? d.ratingAvg.toFixed(1) : 'New'} ({d.ratingCount})
                       </span>
+                    </div>
+                    <div className="mt-0.5 flex items-center justify-between gap-2">
+                      <p className="flex min-w-0 items-center gap-1 truncate text-xs text-slate-600">
+                        <MapPin className="h-3 w-3 shrink-0 text-[#14213D]" />
+                        <span className="truncate">
+                          {d.area}, {d.city} • {d.distanceKm} km
+                        </span>
+                      </p>
                       <StatusBadge status="approved" />
                     </div>
                   </div>
                 </div>
 
-                <PriceBreakdown
-                  totalPaise={d.totalPaise}
-                  advancePaise={d.advancePaise}
-                  balancePaise={d.balancePaise}
-                />
+                <div className="grid grid-cols-3 divide-x divide-slate-200 rounded-[8px] border border-slate-200 bg-[#F6F7F9] py-1.5 text-center">
+                  <div className="px-1">
+                    <p className="text-[10px] font-medium uppercase text-slate-500">Total</p>
+                    <p className="text-xs font-bold tabular-nums text-[#14213D]">
+                      {formatInr(d.totalPaise)}
+                    </p>
+                  </div>
+                  <div className="px-1">
+                    <p className="text-[10px] font-medium uppercase text-slate-500">Advance</p>
+                    <p className="text-xs font-bold tabular-nums text-[#1E7F4F]">
+                      {formatInr(d.advancePaise)}
+                    </p>
+                  </div>
+                  <div className="px-1">
+                    <p className="text-[10px] font-medium uppercase text-slate-500">Balance</p>
+                    <p className="text-xs font-bold tabular-nums text-[#14213D]">
+                      {formatInr(d.balancePaise)}
+                    </p>
+                  </div>
+                </div>
 
                 <Button
                   type="button"
+                  size="sm"
                   className="w-full"
                   disabled={!activeCarId}
-                  onClick={() => {
+                  onClick={(e) => {
+                    e.stopPropagation();
                     setBookingError('');
                     setReviewDriver(d);
                   }}
                 >
                   Select &amp; Review
                 </Button>
-              </Card>
+              </div>
             ))}
           </div>
           <Pagination
@@ -664,18 +805,6 @@ export function SearchDriversPage() {
           />
         </div>
       )}
-
-      {/* Sticky main action on mobile */}
-      <div className="fixed bottom-16 left-0 right-0 z-20 border-t border-slate-200 bg-white px-4 py-2 md:hidden">
-        <Button
-          type="button"
-          className="w-full"
-          disabled={isResolvingSearch}
-          onClick={() => void handleSearchDrivers()}
-        >
-          {isResolvingSearch ? 'Finding Location...' : 'Search Drivers'}
-        </Button>
-      </div>
 
       {/* Driver selection & review modal */}
       <Modal

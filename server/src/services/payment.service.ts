@@ -21,10 +21,17 @@ export async function createAdvanceOrder(customerId: string, bookingId: string) 
   }
 
   let orderId = booking.razorpayOrderId;
-  if (!orderId) {
+  const shouldCreateFreshOrder =
+    !orderId || (ENV.PAYMENT_PROVIDER === 'razorpay' && orderId.startsWith('order_mock_'));
+
+  if (shouldCreateFreshOrder) {
     if (ENV.PAYMENT_PROVIDER === 'razorpay') {
       if (!ENV.RAZORPAY_KEY_ID || !ENV.RAZORPAY_KEY_SECRET) {
-        throw new AppError('Razorpay keys not configured', 500, 'PAYMENT_CONFIG_ERROR');
+        throw new AppError(
+          'Razorpay test credentials (RAZORPAY_KEY_ID & RAZORPAY_KEY_SECRET) are missing in server/.env',
+          400,
+          'PAYMENT_CONFIG_ERROR',
+        );
       }
       const auth = Buffer.from(`${ENV.RAZORPAY_KEY_ID}:${ENV.RAZORPAY_KEY_SECRET}`).toString('base64');
       const res = await fetch('https://api.razorpay.com/v1/orders', {
@@ -54,8 +61,13 @@ export async function createAdvanceOrder(customerId: string, bookingId: string) 
     await booking.save();
   }
 
+  if (!orderId) {
+    throw new AppError('Failed to initialize Razorpay order', 500, 'RAZORPAY_ORDER_ERROR');
+  }
+
   const existingPending = await PaymentModel.findOne({
     bookingId: booking._id,
+    providerOrderId: orderId,
     type: 'advance',
     status: 'pending',
   });
@@ -114,34 +126,37 @@ export function verifyRazorpaySignature(rawBody: Buffer, signatureHeader: string
   return crypto.timingSafeEqual(expectedBuf, actualBuf);
 }
 
-export async function handleRazorpayWebhook(params: {
-  rawBody: Buffer;
-  signatureHeader?: string;
-  eventIdHeader?: string;
-  body: RazorpayWebhookBody;
+export function verifyCheckoutSignature(params: {
+  orderId: string;
+  paymentId: string;
+  signature: string;
+}): boolean {
+  if (!ENV.RAZORPAY_KEY_SECRET) {
+    return false;
+  }
+  const expected = crypto
+    .createHmac('sha256', ENV.RAZORPAY_KEY_SECRET)
+    .update(`${params.orderId}|${params.paymentId}`)
+    .digest('hex');
+
+  const expectedBuf = Buffer.from(expected, 'utf8');
+  const actualBuf = Buffer.from(params.signature, 'utf8');
+  if (expectedBuf.length !== actualBuf.length) return false;
+  return crypto.timingSafeEqual(expectedBuf, actualBuf);
+}
+
+async function processAdvancePaymentEvent(params: {
+  bookingQuery: Record<string, unknown>;
+  orderId: string;
+  eventId: string;
+  eventName: 'payment.captured' | 'order.paid' | 'payment.failed';
+  paymentId: string;
+  failureReason?: string;
 }) {
-  const mustVerifySignature =
-    ENV.PAYMENT_PROVIDER === 'razorpay' || Boolean(ENV.RAZORPAY_WEBHOOK_SECRET);
-
-  if (mustVerifySignature && !verifyRazorpaySignature(params.rawBody, params.signatureHeader)) {
-    throw new AppError('Invalid Razorpay webhook signature', 401, 'INVALID_WEBHOOK_SIGNATURE');
-  }
-
-  const eventName = params.body.event;
-  const paymentEntity = params.body.payload?.payment?.entity;
-  const orderId = paymentEntity?.order_id;
-  const paymentId = paymentEntity?.id ?? `pay_mock_${crypto.randomBytes(5).toString('hex')}`;
-  const eventId =
-    params.eventIdHeader ||
-    params.body.event_id ||
-    `${eventName}:${orderId ?? 'unknown'}:${paymentId}`;
-
-  if (!orderId) {
-    throw new AppError('Missing order_id in webhook payload', 400, 'INVALID_WEBHOOK_PAYLOAD');
-  }
-
-  // Idempotency guard against duplicate webhooks
-  const existingEventPayment = await PaymentModel.findOne({ webhookEventId: eventId }).lean();
+  // Idempotency guard against duplicate events
+  const existingEventPayment = await PaymentModel.findOne({
+    webhookEventId: params.eventId,
+  }).lean();
   if (existingEventPayment) {
     return { processed: true, duplicate: true };
   }
@@ -155,17 +170,17 @@ export async function handleRazorpayWebhook(params: {
   let otpCode = '';
   let duplicate = false;
   let notifyFailure = false;
-  let failureReason = '';
+  const resolvedFailureReason = params.failureReason || 'Payment declined or cancelled';
 
   try {
     session.startTransaction();
 
-    const booking = await BookingModel.findOne({ razorpayOrderId: orderId }).session(session);
+    const booking = await BookingModel.findOne(params.bookingQuery).session(session);
     if (!booking) {
       throw new AppError('Booking not found for Razorpay order', 404, 'BOOKING_NOT_FOUND');
     }
 
-    if (booking.webhookEventIds.includes(eventId)) {
+    if (booking.webhookEventIds.includes(params.eventId)) {
       duplicate = true;
       await session.commitTransaction();
       return { processed: true, duplicate: true };
@@ -176,10 +191,9 @@ export async function handleRazorpayWebhook(params: {
     customerId = String(booking.customerId);
     driverId = String(booking.driverId);
 
-    if (eventName === 'payment.captured' || eventName === 'order.paid') {
+    if (params.eventName === 'payment.captured' || params.eventName === 'order.paid') {
       if (booking.status !== 'PENDING_PAYMENT') {
-        // Already confirmed/advanced by an earlier payment event — record event ID and exit idempotently
-        booking.webhookEventIds.push(eventId);
+        booking.webhookEventIds.push(params.eventId);
         await booking.save({ session });
         duplicate = true;
         await session.commitTransaction();
@@ -197,22 +211,25 @@ export async function handleRazorpayWebhook(params: {
       booking.responseDeadlineAt = new Date(
         Date.now() + settings.driverResponseMinutes * 60 * 1000,
       );
-      booking.razorpayPaymentId = paymentId;
+      booking.razorpayPaymentId = params.paymentId;
       booking.priceLockedAt = new Date();
-      booking.webhookEventIds.push(eventId);
+      booking.webhookEventIds.push(params.eventId);
       await booking.save({ session });
 
       const payment = await PaymentModel.findOne({
         bookingId: booking._id,
-        providerOrderId: orderId,
+        providerOrderId: params.orderId,
         type: 'advance',
-      }).session(session);
+        status: 'pending',
+      })
+        .sort({ createdAt: -1 })
+        .session(session);
 
       if (payment) {
         payment.status = 'paid';
-        payment.providerPaymentId = paymentId;
-        payment.webhookEventId = eventId;
-        payment.transactionRef = paymentId;
+        payment.providerPaymentId = params.paymentId;
+        payment.webhookEventId = params.eventId;
+        payment.transactionRef = params.paymentId;
         payment.verifiedAt = new Date();
         await payment.save({ session });
       } else {
@@ -224,10 +241,10 @@ export async function handleRazorpayWebhook(params: {
               type: 'advance',
               mode: ENV.PAYMENT_PROVIDER === 'razorpay' ? 'razorpay' : 'mock',
               amountPaise: booking.advancePaise,
-              providerOrderId: orderId,
-              providerPaymentId: paymentId,
-              webhookEventId: eventId,
-              transactionRef: paymentId,
+              providerOrderId: params.orderId,
+              providerPaymentId: params.paymentId,
+              webhookEventId: params.eventId,
+              transactionRef: params.paymentId,
               status: 'paid',
               verifiedAt: new Date(),
             },
@@ -235,22 +252,26 @@ export async function handleRazorpayWebhook(params: {
           { session },
         );
       }
-    } else if (eventName === 'payment.failed') {
-      failureReason = paymentEntity?.error_description || 'Payment declined or cancelled';
-      booking.webhookEventIds.push(eventId);
+    } else if (params.eventName === 'payment.failed') {
+      booking.webhookEventIds.push(params.eventId);
       await booking.save({ session });
 
       await PaymentModel.findOneAndUpdate(
-        { bookingId: booking._id, providerOrderId: orderId, type: 'advance' },
+        {
+          bookingId: booking._id,
+          providerOrderId: params.orderId,
+          type: 'advance',
+          status: 'pending',
+        },
         {
           $set: {
             status: 'failed',
-            providerPaymentId: paymentId,
-            webhookEventId: eventId,
-            failureReason,
+            providerPaymentId: params.paymentId,
+            webhookEventId: params.eventId,
+            failureReason: resolvedFailureReason,
           },
         },
-        { session },
+        { sort: { createdAt: -1 }, session },
       );
       notifyFailure = true;
     }
@@ -287,16 +308,115 @@ export async function handleRazorpayWebhook(params: {
       }),
     ]);
   } else if (notifyFailure) {
-    await notifyUser({
-      userId: customerId,
-      title: 'Payment Failed',
-      message: `Advance payment for ${bookingCode} failed (${failureReason}). Please retry.`,
-      type: 'failed_payment',
-      bookingId: bookingIdStr,
-    });
+    await Promise.all([
+      notifyUser({
+        userId: customerId,
+        title: 'Payment Failed',
+        message: `Advance payment for ${bookingCode} failed (${resolvedFailureReason}). Please retry.`,
+        type: 'failed_payment',
+        bookingId: bookingIdStr,
+      }),
+      notifyAdmins({
+        title: 'Advance Payment Failed',
+        message: `Advance payment for booking ${bookingCode} failed (${resolvedFailureReason}).`,
+        type: 'failed_payment',
+        bookingId: bookingIdStr,
+      }),
+    ]);
   }
 
   return { processed: true, duplicate };
+}
+
+export async function verifyRazorpayCheckoutPayment(params: {
+  customerId: string;
+  bookingId: string;
+  razorpayOrderId: string;
+  razorpayPaymentId: string;
+  razorpaySignature: string;
+}) {
+  const valid = verifyCheckoutSignature({
+    orderId: params.razorpayOrderId,
+    paymentId: params.razorpayPaymentId,
+    signature: params.razorpaySignature,
+  });
+  if (!valid) {
+    throw new AppError('Invalid Razorpay payment signature', 400, 'INVALID_PAYMENT_SIGNATURE');
+  }
+
+  return processAdvancePaymentEvent({
+    bookingQuery: {
+      _id: params.bookingId,
+      customerId: params.customerId,
+      razorpayOrderId: params.razorpayOrderId,
+    },
+    orderId: params.razorpayOrderId,
+    eventId: `checkout_verify_${params.razorpayPaymentId}`,
+    eventName: 'payment.captured',
+    paymentId: params.razorpayPaymentId,
+  });
+}
+
+export async function recordRazorpayCheckoutFailure(params: {
+  customerId: string;
+  bookingId: string;
+  orderId: string;
+  paymentId?: string;
+  reason?: string;
+}) {
+  const paymentId = params.paymentId || `pay_fail_${crypto.randomBytes(5).toString('hex')}`;
+  return processAdvancePaymentEvent({
+    bookingQuery: {
+      _id: params.bookingId,
+      customerId: params.customerId,
+      razorpayOrderId: params.orderId,
+    },
+    orderId: params.orderId,
+    eventId: `checkout_fail_${paymentId}_${Date.now()}`,
+    eventName: 'payment.failed',
+    paymentId,
+    failureReason: params.reason || 'Payment declined in Razorpay checkout',
+  });
+}
+
+export async function handleRazorpayWebhook(params: {
+  rawBody: Buffer;
+  signatureHeader?: string;
+  eventIdHeader?: string;
+  body: RazorpayWebhookBody;
+}) {
+  const mustVerifySignature =
+    ENV.PAYMENT_PROVIDER === 'razorpay' || Boolean(ENV.RAZORPAY_WEBHOOK_SECRET);
+
+  if (mustVerifySignature && !verifyRazorpaySignature(params.rawBody, params.signatureHeader)) {
+    throw new AppError('Invalid Razorpay webhook signature', 401, 'INVALID_WEBHOOK_SIGNATURE');
+  }
+
+  const eventName = params.body.event;
+  const paymentEntity = params.body.payload?.payment?.entity;
+  const orderId = paymentEntity?.order_id;
+  const paymentId = paymentEntity?.id ?? `pay_mock_${crypto.randomBytes(5).toString('hex')}`;
+  const eventId =
+    params.eventIdHeader ||
+    params.body.event_id ||
+    `${eventName}:${orderId ?? 'unknown'}:${paymentId}`;
+
+  if (!orderId) {
+    throw new AppError('Missing order_id in webhook payload', 400, 'INVALID_WEBHOOK_PAYLOAD');
+  }
+
+  if (eventName !== 'payment.captured' && eventName !== 'order.paid' && eventName !== 'payment.failed') {
+    return { processed: true, duplicate: false };
+  }
+
+  return processAdvancePaymentEvent({
+    bookingQuery: { razorpayOrderId: orderId },
+    orderId,
+    eventId,
+    eventName,
+    paymentId,
+    failureReason: paymentEntity?.error_description,
+  });
 }
 
 export async function refundAdvancePayment(params: {
@@ -308,26 +428,39 @@ export async function refundAdvancePayment(params: {
 }): Promise<void> {
   if (params.amountPaise <= 0) return;
 
-  let providerRefundId = `rfnd_mock_${crypto.randomBytes(5).toString('hex')}`;
+  let providerRefundId: string | undefined = `rfnd_mock_${crypto.randomBytes(5).toString('hex')}`;
+  let refundStatus: 'refunded' | 'refund_pending' = 'refunded';
+  let failureReason: string | undefined;
+
   if (ENV.PAYMENT_PROVIDER === 'razorpay' && params.booking.razorpayPaymentId) {
     const auth = Buffer.from(`${ENV.RAZORPAY_KEY_ID}:${ENV.RAZORPAY_KEY_SECRET}`).toString('base64');
-    const res = await fetch(
-      `https://api.razorpay.com/v1/payments/${params.booking.razorpayPaymentId}/refund`,
-      {
-        method: 'POST',
-        headers: {
-          Authorization: `Basic ${auth}`,
-          'Content-Type': 'application/json',
+    try {
+      const res = await fetch(
+        `https://api.razorpay.com/v1/payments/${params.booking.razorpayPaymentId}/refund`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Basic ${auth}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            amount: params.amountPaise,
+            notes: { reason: params.reason, bookingCode: params.booking.bookingCode },
+          }),
         },
-        body: JSON.stringify({
-          amount: params.amountPaise,
-          notes: { reason: params.reason, bookingCode: params.booking.bookingCode },
-        }),
-      },
-    );
-    if (res.ok) {
-      const json = (await res.json()) as { id: string };
-      providerRefundId = json.id;
+      );
+      if (res.ok) {
+        const json = (await res.json()) as { id: string };
+        providerRefundId = json.id;
+      } else {
+        providerRefundId = undefined;
+        refundStatus = 'refund_pending';
+        failureReason = await res.text();
+      }
+    } catch (err) {
+      providerRefundId = undefined;
+      refundStatus = 'refund_pending';
+      failureReason = err instanceof Error ? err.message : 'Razorpay refund API error';
     }
   }
 
@@ -341,13 +474,26 @@ export async function refundAdvancePayment(params: {
         amountPaise: params.amountPaise,
         providerRefundId,
         transactionRef: `RFND-${params.booking.bookingCode}`,
-        status: 'refunded',
-        refundMarkedBy: params.actorId ? new mongoose.Types.ObjectId(params.actorId) : undefined,
-        refundMarkedAt: new Date(),
+        status: refundStatus,
+        failureReason,
+        refundMarkedBy:
+          refundStatus === 'refunded' && params.actorId
+            ? new mongoose.Types.ObjectId(params.actorId)
+            : undefined,
+        refundMarkedAt: refundStatus === 'refunded' ? new Date() : undefined,
       },
     ],
     params.session ? { session: params.session } : undefined,
   );
+
+  if (refundStatus === 'refund_pending') {
+    await notifyAdmins({
+      title: 'Refund Action Required',
+      message: `Automatic Razorpay refund for ${params.booking.bookingCode} failed (${failureReason ?? 'API error'}). Please process manually.`,
+      type: 'failed_payment',
+      bookingId: String(params.booking._id),
+    });
+  }
 }
 
 export async function markRefundDoneByAdmin(adminId: string, paymentId: string) {

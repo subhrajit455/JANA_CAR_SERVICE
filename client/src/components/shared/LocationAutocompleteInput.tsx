@@ -124,14 +124,16 @@ export function LocationAutocompleteInput({
   };
 
   return (
-    <div ref={containerRef} className="relative space-y-1">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <label className="text-sm font-medium text-[#14213D]">{label}</label>
+    <div ref={containerRef} className="relative space-y-0.5 sm:space-y-1">
+      <div className="flex flex-wrap items-center justify-between gap-1.5">
+        <label className="text-xs font-semibold text-[#14213D] sm:text-sm sm:font-medium">
+          {label}
+        </label>
         {headerExtra}
       </div>
 
       <div className="relative">
-        <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+        <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400 sm:left-3 sm:h-4 sm:w-4" />
         <input
           type="text"
           value={value}
@@ -177,10 +179,10 @@ export function LocationAutocompleteInput({
               setFocusedIndex(-1);
             }
           }}
-          className="min-h-[44px] w-full rounded-[8px] border border-slate-300 bg-white pl-9 pr-9 text-sm text-[#14213D] outline-none transition focus:border-[#14213D] focus:ring-2 focus:ring-[#14213D]/15"
+          className="h-9 w-full rounded-[8px] border border-slate-300 bg-white pl-8 pr-8 text-xs text-[#14213D] outline-none transition focus:border-[#14213D] focus:ring-2 focus:ring-[#14213D]/15 sm:h-11 sm:pl-9 sm:pr-9 sm:text-sm"
         />
 
-        <div className="absolute right-2.5 top-1/2 flex -translate-y-1/2 items-center gap-1">
+        <div className="absolute right-2 top-1/2 flex -translate-y-1/2 items-center gap-1">
           {isSearching && <Loader2 className="h-4 w-4 animate-spin text-slate-400" />}
           {value && (
             <button

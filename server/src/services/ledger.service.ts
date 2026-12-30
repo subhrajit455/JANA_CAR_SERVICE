@@ -1,5 +1,6 @@
 import mongoose, { type ClientSession } from 'mongoose';
 import type { SettlementDirection, SettlementMode } from '../constants/enums.js';
+import { BookingModel } from '../models/booking.model.js';
 import { LedgerEntryModel, type ILedgerEntry } from '../models/ledger-entry.model.js';
 import { SettlementModel, type ISettlement } from '../models/settlement.model.js';
 import { AppError } from '../utils/response.util.js';
@@ -134,6 +135,15 @@ export async function recordDriverSettlement(params: {
       { $set: { settled: true, settlementId: settlement._id } },
       { session },
     );
+
+    const bookingIds = unsettled.map((e) => e.bookingId);
+    if (bookingIds.length > 0) {
+      await BookingModel.updateMany(
+        { _id: { $in: bookingIds }, status: 'PAID' },
+        { $set: { status: 'SETTLED' } },
+        { session },
+      );
+    }
 
     await recordAuditLog({
       adminId: params.adminId,

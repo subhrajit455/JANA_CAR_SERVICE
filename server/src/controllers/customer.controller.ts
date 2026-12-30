@@ -1,4 +1,5 @@
 import type { Request, Response } from 'express';
+import { ENV } from '../config/env.js';
 import type { TripType } from '../constants/enums.js';
 import * as customerService from '../services/customer.service.js';
 import { getPlatformSettings } from '../services/settings.service.js';
@@ -19,23 +20,48 @@ export async function listCars(req: Request, res: Response): Promise<Response> {
   return sendSuccess(res, cars);
 }
 
+function extractUploadedCarPhotos(req: Request): string[] {
+  const filesMap = req.files as Record<string, Express.Multer.File[]> | undefined;
+  const fromFields = [
+    ...(filesMap?.photos ?? []).map((f) => f.filename),
+    ...(filesMap?.photo ?? []).map((f) => f.filename),
+  ];
+  if (fromFields.length > 0) return fromFields.slice(0, 3);
+  if (req.file?.filename) return [req.file.filename];
+  return [];
+}
+
+function parseExistingPhotoPaths(raw: unknown): string[] | undefined {
+  if (typeof raw !== 'string') return undefined;
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return undefined;
+    return parsed.filter((item): item is string => typeof item === 'string' && item.trim().length > 0);
+  } catch {
+    return undefined;
+  }
+}
+
 export async function createCar(req: Request, res: Response): Promise<Response> {
-  const photoPath = req.file?.filename;
+  const photoPaths = extractUploadedCarPhotos(req);
   const car = await customerService.createCustomerCar(req.user!.userId, {
     ...req.body,
-    photoPath,
+    photoPath: photoPaths[0],
+    photoPaths,
   });
   return sendSuccess(res, car, 201);
 }
 
 export async function updateCar(req: Request, res: Response): Promise<Response> {
-  const photoPath = req.file?.filename;
+  const uploadedPhotos = extractUploadedCarPhotos(req);
+  const existingPhotoPaths = parseExistingPhotoPaths(req.body?.existingPhotoPaths);
   const car = await customerService.updateCustomerCar(
     req.user!.userId,
     String(req.params.carId),
     {
       ...req.body,
-      photoPath,
+      uploadedPhotos,
+      existingPhotoPaths,
     },
   );
   return sendSuccess(res, car);
@@ -77,6 +103,11 @@ export async function searchDrivers(req: Request, res: Response): Promise<Respon
   return sendSuccess(res, drivers);
 }
 
+export async function getDriverDetails(req: Request, res: Response): Promise<Response> {
+  const details = await customerService.getPublicDriverDetailsForCustomer(String(req.params.driverId));
+  return sendSuccess(res, details);
+}
+
 export async function getPublicSettings(_req: Request, res: Response): Promise<Response> {
   const settings = await getPlatformSettings();
   return sendSuccess(res, {
@@ -86,5 +117,6 @@ export async function getPublicSettings(_req: Request, res: Response): Promise<R
     advancePercent: settings.advancePercent,
     searchRadiusKm: settings.searchRadiusKm,
     freeCancelHoursBeforePickup: settings.freeCancelHoursBeforePickup,
+    paymentProvider: ENV.PAYMENT_PROVIDER,
   });
 }

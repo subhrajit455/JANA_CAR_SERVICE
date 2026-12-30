@@ -30,10 +30,13 @@ export async function servePrivateUpload(req: Request, res: Response): Promise<v
         ]
       : [];
     const bookedCars = await BookingModel.find({ driverId: req.user!.userId })
-      .populate('carId', 'photoPath')
+      .populate('carId', 'photoPath photoPaths')
       .lean();
     const carPhotos = bookedCars
-      .map((b) => (b.carId as unknown as { photoPath?: string })?.photoPath)
+      .flatMap((b) => {
+        const car = b.carId as unknown as { photoPath?: string; photoPaths?: string[] } | null;
+        return [car?.photoPath, ...(car?.photoPaths ?? [])];
+      })
       .filter((p): p is string => Boolean(p));
 
     if (!ownFiles.includes(filename) && !carPhotos.includes(filename)) {
@@ -47,7 +50,10 @@ export async function servePrivateUpload(req: Request, res: Response): Promise<v
   }
 
   if (req.user!.role === 'customer') {
-    const ownCar = await CarModel.exists({ customerId: req.user!.userId, photoPath: filename });
+    const ownCar = await CarModel.exists({
+      customerId: req.user!.userId,
+      $or: [{ photoPath: filename }, { photoPaths: filename }],
+    });
     if (ownCar) {
       if (!fs.existsSync(filePath)) throw new AppError('File not found', 404, 'FILE_NOT_FOUND');
       res.sendFile(filePath);

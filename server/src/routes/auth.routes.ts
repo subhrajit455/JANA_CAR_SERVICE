@@ -56,6 +56,7 @@ router.post(
 );
 
 router.post('/logout', asyncHandler(authController.logout));
+router.post('/refresh', authenticate, asyncHandler(authController.refresh));
 router.get('/me', authenticate, asyncHandler(authController.me));
 router.post(
   '/change-password',

@@ -348,7 +348,21 @@ export function MapPicker({
             />
           )}
 
-          <Marker position={[lat, lng]} icon={pickupIcon}>
+          <Marker
+            position={[lat, lng]}
+            icon={pickupIcon}
+            draggable={Boolean(onChange)}
+            eventHandlers={
+              onChange
+                ? {
+                    dragend: (e) => {
+                      const pos = e.target.getLatLng();
+                      onChange(Number(pos.lat.toFixed(6)), Number(pos.lng.toFixed(6)));
+                    },
+                  }
+                : undefined
+            }
+          >
             <Popup>
               <div className="space-y-0.5 text-xs">
                 <p className="font-bold text-[#14213D]">{primaryLabel}</p>
@@ -414,14 +428,28 @@ export function MapPicker({
         )}
 
         {showRoute && routeSummary && secondaryPoint && (
-          <div className="pointer-events-none absolute bottom-2.5 left-2.5 right-2.5 z-[400] flex flex-col gap-1.5">
-            <div className="pointer-events-auto rounded-[8px] border border-slate-200 bg-white/95 px-3 py-2 text-xs text-[#14213D] shadow-sm backdrop-blur">
-              <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
+          <div
+            className={
+              isFullscreen
+                ? 'pointer-events-none absolute bottom-2.5 left-2.5 right-2.5 z-[400] flex flex-col items-stretch gap-1.5'
+                : 'pointer-events-none absolute bottom-2 left-2 right-2 z-[400] flex flex-col items-start gap-1.5 sm:bottom-2.5 sm:left-2.5 sm:right-2.5 sm:items-stretch'
+            }
+          >
+            <div
+              className={
+                isFullscreen
+                  ? 'pointer-events-auto w-full rounded-[8px] border border-slate-200 bg-white/95 px-3 py-2 text-xs text-[#14213D] shadow-sm backdrop-blur'
+                  : 'pointer-events-auto w-fit max-w-full rounded-[8px] border border-slate-200 bg-white/95 px-2 py-1 text-[11px] text-[#14213D] shadow-sm backdrop-blur sm:w-full sm:px-3 sm:py-2 sm:text-xs'
+              }
+            >
+              <div className="flex items-center justify-between gap-1.5 sm:flex-wrap sm:gap-x-2 sm:gap-y-1">
                 <span className="inline-flex items-center gap-1.5 font-semibold">
-                  <Route className="h-4 w-4 text-[#1E7F4F]" />
-                  <span>{primaryLabel} → {secondaryLabel}</span>
+                  <Route className="h-3.5 w-3.5 text-[#1E7F4F] sm:h-4 sm:w-4" />
+                  <span className={isFullscreen ? 'inline' : 'hidden sm:inline'}>
+                    {primaryLabel} → {secondaryLabel}
+                  </span>
                 </span>
-                <div className="flex flex-wrap items-center gap-2">
+                <div className="flex items-center gap-1.5 sm:flex-wrap sm:gap-2">
                   <span className="tabular-nums font-bold">{routeSummary.distanceKm} km</span>
                   {routeSummary.durationMinutes !== null && (
                     <>
@@ -430,17 +458,28 @@ export function MapPicker({
                     </>
                   )}
                   <span className="text-slate-300">•</span>
-                  <span className="inline-flex items-center gap-1 rounded bg-[#F6F7F9] px-1.5 py-0.5 text-[11px] font-semibold text-slate-700">
+                  <span className="inline-flex items-center gap-1 rounded bg-[#F6F7F9] px-1.5 py-0.5 text-[10px] font-semibold text-slate-700 sm:text-[11px]">
                     <Navigation
-                      className="h-3 w-3 text-[#14213D]"
+                      className="h-2.5 w-2.5 text-[#14213D] sm:h-3 sm:w-3"
                       style={{ transform: `rotate(${routeSummary.bearingDegrees - 45}deg)` }}
                     />
-                    {routeSummary.directionLabel}
+                    <span className={isFullscreen ? 'hidden' : 'sm:hidden'}>
+                      {routeSummary.directionLabel.split(' ')[0]}
+                    </span>
+                    <span className={isFullscreen ? 'inline' : 'hidden sm:inline'}>
+                      {routeSummary.directionLabel}
+                    </span>
                   </span>
                 </div>
               </div>
               {(primaryDetails || secondaryDetails) && (
-                <div className="mt-1 grid gap-1 border-t border-slate-100 pt-1 text-[11px] text-slate-600 sm:grid-cols-2">
+                <div
+                  className={
+                    isFullscreen
+                      ? 'mt-1 grid gap-1 border-t border-slate-100 pt-1 text-[11px] text-slate-600 sm:grid-cols-2'
+                      : 'mt-1 hidden gap-1 border-t border-slate-100 pt-1 text-[11px] text-slate-600 sm:grid sm:grid-cols-2'
+                  }
+                >
                   {primaryDetails && (
                     <p className="flex items-center gap-1.5 truncate" title={primaryDetails}>
                       <span className="inline-block h-2.5 w-2.5 shrink-0 rounded-full border border-[#14213D] bg-[#1E7F4F]" />

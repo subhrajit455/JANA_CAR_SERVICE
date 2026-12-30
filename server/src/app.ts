@@ -2,6 +2,7 @@ import cookieParser from 'cookie-parser';
 import cors from 'cors';
 import express, { type Request } from 'express';
 import helmet from 'helmet';
+import morgan from 'morgan';
 import { ENV } from './config/env.js';
 import { errorMiddleware } from './middlewares/error.middleware.js';
 import adminRoutes from './routes/admin.routes.js';
@@ -10,6 +11,7 @@ import bookingsRoutes from './routes/bookings.routes.js';
 import customersRoutes from './routes/customers.routes.js';
 import driversRoutes from './routes/drivers.routes.js';
 import locationsRoutes from './routes/locations.routes.js';
+import mapsRoutes from './routes/maps.routes.js';
 import notificationsRoutes from './routes/notifications.routes.js';
 import paymentsRoutes from './routes/payments.routes.js';
 import termsRoutes from './routes/terms.routes.js';
@@ -19,6 +21,10 @@ import { sendError, sendSuccess } from './utils/response.util.js';
 
 export function createApp() {
   const app = express();
+
+  if (ENV.NODE_ENV !== 'test') {
+    app.use(morgan(ENV.NODE_ENV === 'production' ? 'combined' : 'dev'));
+  }
 
   app.use(helmet({ crossOriginResourcePolicy: { policy: 'cross-origin' } }));
   app.use(
@@ -48,6 +54,8 @@ export function createApp() {
   app.use('/api/v1/customers', customersRoutes);
   app.use('/api/v1/drivers', driversRoutes);
   app.use('/api/v1/locations', locationsRoutes);
+  app.use('/api/v1/maps', mapsRoutes);
+  app.use('/api/maps', mapsRoutes);
   app.use('/api/v1/bookings', bookingsRoutes);
   app.use('/api/v1/payments', paymentsRoutes);
   app.use('/api/v1/notifications', notificationsRoutes);

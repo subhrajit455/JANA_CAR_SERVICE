@@ -238,6 +238,10 @@ export async function loginUser(identifier: string, password: string) {
   }
 
   const token = signAuthToken(String(user._id), user.role);
+  const needsTermsAcceptance =
+    user.role === 'admin'
+      ? false
+      : !(await hasAcceptedCurrentTerms(String(user._id), user.role));
   const safeUser = {
     _id: user._id,
     name: user.name,
@@ -248,7 +252,7 @@ export async function loginUser(identifier: string, password: string) {
     mustChangePassword: user.mustChangePassword,
   };
 
-  return { user: safeUser, token };
+  return { user: safeUser, token, needsTermsAcceptance };
 }
 
 export async function changePassword(
@@ -293,4 +297,10 @@ export async function getCurrentUser(userId: string) {
   }
 
   return { user, profile: null, needsTermsAcceptance: false };
+}
+
+export async function refreshSession(userId: string) {
+  const data = await getCurrentUser(userId);
+  const token = signAuthToken(userId, data.user.role);
+  return { ...data, token };
 }
