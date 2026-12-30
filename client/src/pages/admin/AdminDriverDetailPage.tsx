@@ -8,13 +8,16 @@ import {
   CreditCard,
   FileCheck2,
   History,
+  IndianRupee,
   Mail,
   MapPin,
   Phone,
   ShieldAlert,
   ShieldCheck,
   Star,
+  TrendingUp,
   Wallet,
+  XCircle,
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
@@ -39,9 +42,17 @@ import { useToast } from '@/context/ToastContext';
 import { usePagination } from '@/hooks/usePagination';
 import { api, extractApiError, getPrivateUploadUrl } from '@/services/api';
 import type {
+  AdminDriverBookingsPayload,
+  AdminDriverDocument,
+  AdminDriverDocumentsPayload,
+  AdminDriverEarningsPayload,
+  AdminDriverPaymentsPayload,
   Booking,
+  DocumentVerificationStatus,
+  DriverDocumentKey,
   DriverProfile,
   LedgerEntry,
+  Payment,
   Settlement,
   User,
 } from '@/types/api.types';
@@ -72,7 +83,7 @@ interface DriverDetailPayload {
   }>;
 }
 
-type TabKey = 'overview' | 'documents' | 'trips' | 'ledger' | 'history';
+type TabKey = 'overview' | 'documents' | 'trips' | 'payments' | 'earnings' | 'ledger' | 'history';
 
 export function AdminDriverDetailPage() {
   const { driverId } = useParams<{ driverId: string }>();
@@ -98,12 +109,92 @@ export function AdminDriverDetailPage() {
   const [settleDate, setSettleDate] = useState(new Date().toISOString().slice(0, 10));
   const [settleNote, setSettleNote] = useState('');
 
+  // Tab filter states for dedicated admin driver endpoints
+  const [tripStatusFilter, setTripStatusFilter] = useState('all');
+  const [tripFrom, setTripFrom] = useState('');
+  const [tripTo, setTripTo] = useState('');
+  const [payStatusFilter, setPayStatusFilter] = useState('all');
+  const [payTypeFilter, setPayTypeFilter] = useState('all');
+  const [payFrom, setPayFrom] = useState('');
+  const [payTo, setPayTo] = useState('');
+  const [earnFrom, setEarnFrom] = useState('');
+  const [earnTo, setEarnTo] = useState('');
+
+  // Document rejection modal
+  const [rejectDocTarget, setRejectDocTarget] = useState<AdminDriverDocument | null>(null);
+  const [docRejectReason, setDocRejectReason] = useState('');
+
   const { data, isLoading, error } = useQuery({
     queryKey: ['admin-driver-detail', driverId],
     enabled: Boolean(driverId),
     queryFn: async () => {
       const res = await api.get<{ success: boolean; data: DriverDetailPayload }>(
         `/admin/drivers/${driverId}`,
+      );
+      return res.data.data;
+    },
+  });
+
+  const driverBookingsQuery = useQuery({
+    queryKey: ['admin-driver-bookings', driverId, tripStatusFilter, tripFrom, tripTo],
+    enabled: Boolean(driverId) && tab === 'trips',
+    queryFn: async () => {
+      const res = await api.get<{ success: boolean; data: AdminDriverBookingsPayload }>(
+        `/admin/drivers/${driverId}/bookings`,
+        {
+          params: {
+            status: tripStatusFilter,
+            ...(tripFrom ? { from: tripFrom } : {}),
+            ...(tripTo ? { to: tripTo } : {}),
+          },
+        },
+      );
+      return res.data.data;
+    },
+  });
+
+  const driverPaymentsQuery = useQuery({
+    queryKey: ['admin-driver-payments', driverId, payStatusFilter, payTypeFilter, payFrom, payTo],
+    enabled: Boolean(driverId) && tab === 'payments',
+    queryFn: async () => {
+      const res = await api.get<{ success: boolean; data: AdminDriverPaymentsPayload }>(
+        `/admin/drivers/${driverId}/payments`,
+        {
+          params: {
+            status: payStatusFilter,
+            type: payTypeFilter,
+            ...(payFrom ? { from: payFrom } : {}),
+            ...(payTo ? { to: payTo } : {}),
+          },
+        },
+      );
+      return res.data.data;
+    },
+  });
+
+  const driverDocumentsQuery = useQuery({
+    queryKey: ['admin-driver-documents', driverId],
+    enabled: Boolean(driverId) && tab === 'documents',
+    queryFn: async () => {
+      const res = await api.get<{ success: boolean; data: AdminDriverDocumentsPayload }>(
+        `/admin/drivers/${driverId}/documents`,
+      );
+      return res.data.data;
+    },
+  });
+
+  const driverEarningsQuery = useQuery({
+    queryKey: ['admin-driver-earnings', driverId, earnFrom, earnTo],
+    enabled: Boolean(driverId) && tab === 'earnings',
+    queryFn: async () => {
+      const res = await api.get<{ success: boolean; data: AdminDriverEarningsPayload }>(
+        `/admin/drivers/${driverId}/earnings`,
+        {
+          params: {
+            ...(earnFrom ? { from: earnFrom } : {}),
+            ...(earnTo ? { to: earnTo } : {}),
+          },
+        },
       );
       return res.data.data;
     },
@@ -143,8 +234,36 @@ export function AdminDriverDetailPage() {
 
   const refreshDetail = () => {
     void queryClient.invalidateQueries({ queryKey: ['admin-driver-detail', driverId] });
+    void queryClient.invalidateQueries({ queryKey: ['admin-driver-bookings', driverId] });
+    void queryClient.invalidateQueries({ queryKey: ['admin-driver-payments', driverId] });
+    void queryClient.invalidateQueries({ queryKey: ['admin-driver-documents', driverId] });
+    void queryClient.invalidateQueries({ queryKey: ['admin-driver-earnings', driverId] });
     void queryClient.invalidateQueries({ queryKey: ['admin-drivers'] });
   };
+
+  const updateDocumentMutation = useMutation({
+    mutationFn: async (params: {
+      documentId: DriverDocumentKey;
+      status: DocumentVerificationStatus;
+      rejectionReason?: string;
+    }) => {
+      await api.patch(`/admin/drivers/${driverId}/documents/${params.documentId}`, {
+        status: params.status,
+        ...(params.rejectionReason ? { rejectionReason: params.rejectionReason } : {}),
+      });
+    },
+    onSuccess: (_res, vars) => {
+      setRejectDocTarget(null);
+      setDocRejectReason('');
+      setErrorMsg('');
+      showToast(
+        `${vars.documentId.toUpperCase()} marked ${vars.status}.`,
+        vars.status === 'rejected' ? 'info' : 'success',
+      );
+      refreshDetail();
+    },
+    onError: (e) => setErrorMsg(extractApiError(e)),
+  });
 
   const statusActionMutation = useMutation({
     mutationFn: async (action: 'approve' | 'activate' | 'deactivate') => {
@@ -349,10 +468,57 @@ export function AdminDriverDetailPage() {
     },
   ];
 
+  const paymentColumns: ColumnDef<Payment>[] = [
+    {
+      key: 'date',
+      header: 'Date',
+      render: (p) => <span className="text-xs text-slate-600">{formatDateTime(p.createdAt)}</span>,
+    },
+    {
+      key: 'booking',
+      header: 'Booking',
+      render: (p) => (
+        <span className="font-mono text-xs font-semibold text-[#14213D]">
+          {typeof p.bookingId === 'object' ? p.bookingId.bookingCode : '—'}
+        </span>
+      ),
+    },
+    {
+      key: 'type',
+      header: 'Type / Mode',
+      render: (p) => (
+        <div className="text-xs">
+          <p className="font-semibold uppercase text-[#14213D]">{p.type}</p>
+          <p className="uppercase text-slate-500">{p.mode.replace(/_/g, ' ')}</p>
+        </div>
+      ),
+    },
+    {
+      key: 'ref',
+      header: 'Reference',
+      render: (p) => <span className="font-mono text-xs text-slate-600">{p.transactionRef}</span>,
+    },
+    {
+      key: 'amount',
+      header: 'Amount',
+      align: 'right',
+      render: (p) => (
+        <span className="font-bold tabular-nums text-[#14213D]">{formatInr(p.amountPaise)}</span>
+      ),
+    },
+    {
+      key: 'status',
+      header: 'Status',
+      render: (p) => <StatusBadge status={p.status} />,
+    },
+  ];
+
   const tabs: Array<{ key: TabKey; label: string; icon: React.ReactNode }> = [
     { key: 'overview', label: 'Overview & KYC', icon: <ShieldCheck className="h-4 w-4" /> },
     { key: 'documents', label: 'Documents (4)', icon: <FileCheck2 className="h-4 w-4" /> },
     { key: 'trips', label: `Trips & Reviews (${bookings.length})`, icon: <Car className="h-4 w-4" /> },
+    { key: 'payments', label: 'Payments', icon: <IndianRupee className="h-4 w-4" /> },
+    { key: 'earnings', label: 'Earnings', icon: <TrendingUp className="h-4 w-4" /> },
     { key: 'ledger', label: `Ledger (${ledgerEntries.length})`, icon: <Wallet className="h-4 w-4" /> },
     { key: 'history', label: `Audit History (${auditLogs.length})`, icon: <History className="h-4 w-4" /> },
   ];
@@ -733,39 +899,160 @@ export function AdminDriverDetailPage() {
         </div>
       )}
 
-      {/* Tab 2: Documents Preview */}
+      {/* Tab 2: Documents Preview & Verification */}
       {tab === 'documents' && (
-        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-          <DocumentPreviewCard
-            title="Driver Photo"
-            subtitle={user.name}
-            filename={profile.photoPath}
-          />
-          <DocumentPreviewCard
-            title="Aadhaar Document"
-            subtitle={profile.aadhaarMasked}
-            filename={profile.documents.aadhaarDocPath}
-          />
-          <DocumentPreviewCard
-            title="PAN Document"
-            subtitle={profile.panMasked}
-            filename={profile.documents.panDocPath}
-          />
-          <DocumentPreviewCard
-            title="Driving Licence"
-            subtitle={`${profile.licenceNumber} (Exp ${formatDate(profile.licenceExpiry)})`}
-            filename={profile.documents.licenceDocPath}
-          />
-        </div>
+        <>
+          {driverDocumentsQuery.isLoading ? (
+            <LoadingSpinner label="Loading driver documents..." />
+          ) : driverDocumentsQuery.error ? (
+            <ErrorAlert message={extractApiError(driverDocumentsQuery.error)} />
+          ) : (
+            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+              {(driverDocumentsQuery.data?.documents ?? []).map((doc) => {
+                const subtitleParts: string[] = [];
+                if (doc.meta.aadhaarMasked) subtitleParts.push(doc.meta.aadhaarMasked);
+                if (doc.meta.panMasked) subtitleParts.push(doc.meta.panMasked);
+                if (doc.meta.licenceNumber) subtitleParts.push(doc.meta.licenceNumber);
+                if (doc.meta.licenceExpiry) {
+                  subtitleParts.push(`Exp ${formatDate(doc.meta.licenceExpiry)}`);
+                }
+                if (doc.documentId === 'photo') subtitleParts.push(user.name);
+                const reviewerName =
+                  doc.reviewedBy && typeof doc.reviewedBy === 'object'
+                    ? doc.reviewedBy.name
+                    : null;
+
+                return (
+                  <div key={doc.documentId} className="flex flex-col gap-2">
+                    <DocumentPreviewCard
+                      title={doc.label}
+                      subtitle={subtitleParts.join(' • ')}
+                      filename={doc.filename}
+                    />
+                    <Card className="space-y-2 p-3 text-xs">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-semibold text-slate-600">Verification</span>
+                        <StatusBadge status={doc.status} />
+                      </div>
+                      {doc.rejectionReason && (
+                        <p className="rounded bg-[#B3261E]/10 px-2 py-1 text-[11px] text-[#B3261E]">
+                          {doc.rejectionReason}
+                        </p>
+                      )}
+                      {doc.reviewedAt && (
+                        <p className="text-[11px] text-slate-500">
+                          {reviewerName ? `${reviewerName} • ` : ''}
+                          {formatDateTime(doc.reviewedAt)}
+                        </p>
+                      )}
+                      <div className="flex flex-wrap gap-1.5 pt-1">
+                        {doc.status !== 'verified' && (
+                          <Button
+                            size="sm"
+                            className="flex-1"
+                            disabled={updateDocumentMutation.isPending}
+                            onClick={() =>
+                              updateDocumentMutation.mutate({
+                                documentId: doc.documentId,
+                                status: 'verified',
+                              })
+                            }
+                          >
+                            <CheckCircle2 className="h-3.5 w-3.5" />
+                            Verify
+                          </Button>
+                        )}
+                        {doc.status !== 'rejected' && (
+                          <Button
+                            size="sm"
+                            variant="danger"
+                            className="flex-1"
+                            disabled={updateDocumentMutation.isPending}
+                            onClick={() => {
+                              setRejectDocTarget(doc);
+                              setDocRejectReason('');
+                            }}
+                          >
+                            <XCircle className="h-3.5 w-3.5" />
+                            Reject
+                          </Button>
+                        )}
+                        {doc.status !== 'pending' && (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="w-full"
+                            disabled={updateDocumentMutation.isPending}
+                            onClick={() =>
+                              updateDocumentMutation.mutate({
+                                documentId: doc.documentId,
+                                status: 'pending',
+                              })
+                            }
+                          >
+                            Reset Pending
+                          </Button>
+                        )}
+                      </div>
+                    </Card>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </>
       )}
 
       {/* Tab 3: Trips & Reviews */}
       {tab === 'trips' && (
         <div className="space-y-5">
-          {bookings.length === 0 ? (
-            <EmptyState title="No trips yet" description="Trips assigned to this driver appear here." />
+          <Card className="flex flex-wrap items-end gap-3">
+            <Select
+              label="Status"
+              value={tripStatusFilter}
+              onChange={(e) => setTripStatusFilter(e.target.value)}
+            >
+              <option value="all">All</option>
+              <option value="PENDING_PAYMENT">Pending Payment</option>
+              <option value="CONFIRMED">Confirmed</option>
+              <option value="ACCEPTED">Accepted</option>
+              <option value="STARTED">Started</option>
+              <option value="ENDED">Ended</option>
+              <option value="PAID">Paid</option>
+              <option value="SETTLED">Settled</option>
+              <option value="CANCELLED">Cancelled</option>
+              <option value="REJECTED">Rejected</option>
+              <option value="REFUNDED">Refunded</option>
+            </Select>
+            <Input
+              label="From"
+              type="date"
+              value={tripFrom}
+              onChange={(e) => setTripFrom(e.target.value)}
+            />
+            <Input
+              label="To"
+              type="date"
+              value={tripTo}
+              onChange={(e) => setTripTo(e.target.value)}
+            />
+          </Card>
+
+          {driverBookingsQuery.isLoading ? (
+            <LoadingSpinner label="Loading driver bookings..." />
+          ) : driverBookingsQuery.error ? (
+            <ErrorAlert message={extractApiError(driverBookingsQuery.error)} />
+          ) : (driverBookingsQuery.data?.bookings ?? []).length === 0 ? (
+            <EmptyState
+              title="No matching trips"
+              description="Adjust filters or wait for trips assigned to this driver."
+            />
           ) : (
-            <DataTable data={bookings} columns={bookingColumns} keyExtractor={(b) => b._id} />
+            <DataTable
+              data={driverBookingsQuery.data?.bookings ?? []}
+              columns={bookingColumns}
+              keyExtractor={(b) => b._id}
+            />
           )}
 
           <Card className="space-y-3">
@@ -789,6 +1076,216 @@ export function AdminDriverDetailPage() {
               </div>
             )}
           </Card>
+        </div>
+      )}
+
+      {/* Tab 4: Driver Payments */}
+      {tab === 'payments' && (
+        <div className="space-y-5">
+          <Card className="flex flex-wrap items-end gap-3">
+            <Select
+              label="Status"
+              value={payStatusFilter}
+              onChange={(e) => setPayStatusFilter(e.target.value)}
+            >
+              <option value="all">All</option>
+              <option value="pending">Pending</option>
+              <option value="paid">Paid</option>
+              <option value="failed">Failed</option>
+              <option value="refund_pending">Refund Pending</option>
+              <option value="refunded">Refunded</option>
+            </Select>
+            <Select
+              label="Type"
+              value={payTypeFilter}
+              onChange={(e) => setPayTypeFilter(e.target.value)}
+            >
+              <option value="all">All</option>
+              <option value="advance">Advance</option>
+              <option value="balance">Balance</option>
+              <option value="refund">Refund</option>
+            </Select>
+            <Input
+              label="From"
+              type="date"
+              value={payFrom}
+              onChange={(e) => setPayFrom(e.target.value)}
+            />
+            <Input
+              label="To"
+              type="date"
+              value={payTo}
+              onChange={(e) => setPayTo(e.target.value)}
+            />
+          </Card>
+
+          {driverPaymentsQuery.isLoading ? (
+            <LoadingSpinner label="Loading driver payments..." />
+          ) : driverPaymentsQuery.error ? (
+            <ErrorAlert message={extractApiError(driverPaymentsQuery.error)} />
+          ) : (
+            driverPaymentsQuery.data && (
+              <>
+                <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                  <Card className="p-4">
+                    <p className="text-xs text-slate-500">Advance Paid</p>
+                    <p className="mt-1 text-lg font-bold tabular-nums text-[#14213D]">
+                      {formatInr(driverPaymentsQuery.data.summary.advancePaidPaise)}
+                    </p>
+                  </Card>
+                  <Card className="p-4">
+                    <p className="text-xs text-slate-500">Balance Paid</p>
+                    <p className="mt-1 text-lg font-bold tabular-nums text-[#14213D]">
+                      {formatInr(driverPaymentsQuery.data.summary.balancePaidPaise)}
+                    </p>
+                  </Card>
+                  <Card className="p-4">
+                    <p className="text-xs text-slate-500">Refunded</p>
+                    <p className="mt-1 text-lg font-bold tabular-nums text-[#B3261E]">
+                      {formatInr(driverPaymentsQuery.data.summary.refundedPaise)}
+                    </p>
+                  </Card>
+                  <Card className="p-4">
+                    <p className="text-xs text-slate-500">Net Collected</p>
+                    <p className="mt-1 text-lg font-bold tabular-nums text-[#1E7F4F]">
+                      {formatInr(driverPaymentsQuery.data.summary.netCollectedPaise)}
+                    </p>
+                  </Card>
+                </div>
+
+                {driverPaymentsQuery.data.payments.length === 0 ? (
+                  <EmptyState
+                    title="No payments found"
+                    description="Adjust filters to view payment records for this driver's trips."
+                  />
+                ) : (
+                  <DataTable
+                    data={driverPaymentsQuery.data.payments}
+                    columns={paymentColumns}
+                    keyExtractor={(p) => p._id}
+                  />
+                )}
+              </>
+            )
+          )}
+        </div>
+      )}
+
+      {/* Tab 5: Driver Earnings Summary */}
+      {tab === 'earnings' && (
+        <div className="space-y-5">
+          <Card className="flex flex-wrap items-end gap-3">
+            <Input
+              label="From"
+              type="date"
+              value={earnFrom}
+              onChange={(e) => setEarnFrom(e.target.value)}
+            />
+            <Input
+              label="To"
+              type="date"
+              value={earnTo}
+              onChange={(e) => setEarnTo(e.target.value)}
+            />
+          </Card>
+
+          {driverEarningsQuery.isLoading ? (
+            <LoadingSpinner label="Loading earnings summary..." />
+          ) : driverEarningsQuery.error ? (
+            <ErrorAlert message={extractApiError(driverEarningsQuery.error)} />
+          ) : (
+            driverEarningsQuery.data && (
+              <>
+                <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                  <Card className="p-4">
+                    <p className="text-xs text-slate-500">Gross Driver Earnings</p>
+                    <p className="mt-1 text-xl font-bold tabular-nums text-[#14213D]">
+                      {formatInr(driverEarningsQuery.data.earnings.grossDriverEarningsPaise)}
+                    </p>
+                    <p className="text-[11px] text-slate-500 tabular-nums">
+                      Base: {formatInr(driverEarningsQuery.data.earnings.driverChargePaise)} •
+                      Extra: {formatInr(driverEarningsQuery.data.earnings.extraChargePaise)}
+                    </p>
+                  </Card>
+                  <Card className="p-4">
+                    <p className="text-xs text-slate-500">Platform Markup</p>
+                    <p className="mt-1 text-xl font-bold tabular-nums text-[#14213D]">
+                      {formatInr(driverEarningsQuery.data.earnings.platformMarkupPaise)}
+                    </p>
+                    <p className="text-[11px] text-slate-500 tabular-nums">
+                      Customer Total:{' '}
+                      {formatInr(driverEarningsQuery.data.earnings.totalCustomerPaidPaise)}
+                    </p>
+                  </Card>
+                  <Card className="p-4">
+                    <p className="text-xs text-slate-500">Trips Summary</p>
+                    <p className="mt-1 text-xl font-bold tabular-nums text-[#14213D]">
+                      {driverEarningsQuery.data.tripCounts.completedTrips}{' '}
+                      <span className="text-xs font-normal text-slate-500">
+                        / {driverEarningsQuery.data.tripCounts.totalTrips} completed
+                      </span>
+                    </p>
+                    <p className="text-[11px] text-slate-500">
+                      {driverEarningsQuery.data.tripCounts.activeTrips} active •{' '}
+                      {driverEarningsQuery.data.tripCounts.cancelledTrips} cancelled
+                    </p>
+                  </Card>
+                  <Card className="p-4">
+                    <p className="text-xs text-slate-500">Settlement Summary</p>
+                    <p className="mt-1 text-xl font-bold tabular-nums text-[#1E7F4F]">
+                      {formatInr(driverEarningsQuery.data.ledgerSummary.adminToDriverSettledPaise)}
+                    </p>
+                    <p className="text-[11px] text-slate-500 tabular-nums">
+                      Unsettled Due:{' '}
+                      {formatInr(driverEarningsQuery.data.ledgerSummary.unsettledNetDuePaise)}
+                    </p>
+                  </Card>
+                </div>
+
+                <div className="grid gap-4 lg:grid-cols-2">
+                  <Card className="space-y-3">
+                    <h3 className="text-sm font-bold text-[#14213D]">Earnings by Trip Type</h3>
+                    {driverEarningsQuery.data.byTripType.length === 0 ? (
+                      <p className="text-xs text-slate-500">No completed trips in range.</p>
+                    ) : (
+                      <div className="divide-y divide-slate-100 text-xs">
+                        {driverEarningsQuery.data.byTripType.map((row) => (
+                          <div key={row.tripType} className="flex items-center justify-between py-2">
+                            <span className="font-semibold uppercase text-[#14213D]">
+                              {row.tripType} ({row.trips})
+                            </span>
+                            <span className="font-bold tabular-nums text-[#14213D]">
+                              {formatInr(row.grossDriverEarningsPaise)}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </Card>
+
+                  <Card className="space-y-3">
+                    <h3 className="text-sm font-bold text-[#14213D]">Monthly Breakdown</h3>
+                    {driverEarningsQuery.data.monthlyBreakdown.length === 0 ? (
+                      <p className="text-xs text-slate-500">No completed trips in range.</p>
+                    ) : (
+                      <div className="divide-y divide-slate-100 text-xs">
+                        {driverEarningsQuery.data.monthlyBreakdown.map((m) => (
+                          <div key={m.month} className="flex items-center justify-between py-2">
+                            <span className="font-mono font-semibold text-[#14213D]">
+                              {m.month} ({m.trips} trips)
+                            </span>
+                            <span className="font-bold tabular-nums text-[#14213D]">
+                              {formatInr(m.grossDriverEarningsPaise)}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </Card>
+                </div>
+              </>
+            )
+          )}
         </div>
       )}
 
@@ -979,6 +1476,40 @@ export function AdminDriverDetailPage() {
               onClick={() => rejectMutation.mutate()}
             >
               Confirm Reject
+            </Button>
+          </div>
+        </div>
+      </Modal>
+
+      <Modal
+        open={Boolean(rejectDocTarget)}
+        onClose={() => setRejectDocTarget(null)}
+        title={`Reject ${rejectDocTarget?.label ?? 'Document'}`}
+      >
+        <div className="space-y-4">
+          <Input
+            label="Rejection Reason"
+            value={docRejectReason}
+            onChange={(e) => setDocRejectReason(e.target.value)}
+            placeholder="Document image is blurry or cropped"
+          />
+          <div className="flex justify-end gap-2">
+            <Button variant="outline" onClick={() => setRejectDocTarget(null)}>
+              Cancel
+            </Button>
+            <Button
+              variant="danger"
+              disabled={docRejectReason.trim().length < 3 || updateDocumentMutation.isPending}
+              onClick={() => {
+                if (!rejectDocTarget) return;
+                updateDocumentMutation.mutate({
+                  documentId: rejectDocTarget.documentId,
+                  status: 'rejected',
+                  rejectionReason: docRejectReason.trim(),
+                });
+              }}
+            >
+              {updateDocumentMutation.isPending ? 'Saving...' : 'Confirm Reject'}
             </Button>
           </div>
         </div>
