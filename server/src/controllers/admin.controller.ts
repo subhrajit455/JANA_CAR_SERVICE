@@ -2,6 +2,7 @@ import type { Request, Response } from 'express';
 import type {
   BalancePaymentMode,
   BookingStatus,
+  DocumentVerificationStatus,
   SettlementDirection,
   SettlementMode,
   TermsAudience,
@@ -174,6 +175,54 @@ export async function getDriverLedger(req: Request, res: Response): Promise<Resp
     to,
   });
   return sendSuccess(res, ledger);
+}
+
+export async function getDriverBookings(req: Request, res: Response): Promise<Response> {
+  const data = await adminService.getDriverBookingsForAdmin(String(req.params.driverId), {
+    status: typeof req.query.status === 'string' ? req.query.status : undefined,
+    from: typeof req.query.from === 'string' ? req.query.from : undefined,
+    to: typeof req.query.to === 'string' ? req.query.to : undefined,
+  });
+  return sendSuccess(res, data);
+}
+
+export async function getDriverPayments(req: Request, res: Response): Promise<Response> {
+  const data = await adminService.getDriverPaymentsForAdmin(String(req.params.driverId), {
+    status: typeof req.query.status === 'string' ? req.query.status : undefined,
+    type: typeof req.query.type === 'string' ? req.query.type : undefined,
+    from: typeof req.query.from === 'string' ? req.query.from : undefined,
+    to: typeof req.query.to === 'string' ? req.query.to : undefined,
+  });
+  return sendSuccess(res, data);
+}
+
+export async function getDriverDocuments(req: Request, res: Response): Promise<Response> {
+  const data = await adminService.getDriverDocumentsForAdmin(String(req.params.driverId));
+  return sendSuccess(res, data);
+}
+
+export async function updateDriverDocumentStatus(req: Request, res: Response): Promise<Response> {
+  const { status, rejectionReason, reason } = req.body as {
+    status: DocumentVerificationStatus;
+    rejectionReason?: string;
+    reason?: string;
+  };
+  const data = await adminService.updateDriverDocumentStatusByAdmin({
+    adminId: req.user!.userId,
+    driverId: String(req.params.driverId),
+    documentId: String(req.params.documentId),
+    status,
+    rejectionReason: rejectionReason ?? reason,
+  });
+  return sendSuccess(res, data);
+}
+
+export async function getDriverEarnings(req: Request, res: Response): Promise<Response> {
+  const data = await adminService.getDriverEarningsForAdmin(String(req.params.driverId), {
+    from: typeof req.query.from === 'string' ? req.query.from : undefined,
+    to: typeof req.query.to === 'string' ? req.query.to : undefined,
+  });
+  return sendSuccess(res, data);
 }
 
 export async function listSettlements(_req: Request, res: Response): Promise<Response> {

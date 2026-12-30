@@ -304,8 +304,19 @@ describe('Admin Booking Management API (/api/v1/admin/bookings/:bookingId)', () 
       });
     expect(settleRes.status).toBe(201);
 
+    // Record a second PAID booking whose ledger is already marked settled so admin status patch can mark it SETTLED
+    const manualSettleBooking = await seedBooking('ENDED', true);
+    await request(app)
+      .patch(`/api/v1/admin/bookings/${String(manualSettleBooking._id)}/status`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ status: 'PAID', balanceMode: 'qr', reason: 'Admin verified UPI balance' });
+    await LedgerEntryModel.updateOne(
+      { bookingId: manualSettleBooking._id },
+      { $set: { settled: true, settlementId: settleRes.body.data._id } },
+    );
+
     const markSettled = await request(app)
-      .patch(`/api/v1/admin/bookings/${String(startedBooking._id)}/status`)
+      .patch(`/api/v1/admin/bookings/${String(manualSettleBooking._id)}/status`)
       .set('Authorization', `Bearer ${adminToken}`)
       .send({ status: 'SETTLED' });
     expect(markSettled.status).toBe(200);

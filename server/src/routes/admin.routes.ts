@@ -11,6 +11,7 @@ import {
   adminRejectDriverSchema,
   adminSettlementSchema,
   adminUpdateBookingStatusSchema,
+  adminUpdateDocumentStatusSchema,
   adminUpdateDriverSchema,
   adminUpdateSettingsSchema,
 } from '../validators/admin.validator.js';
@@ -42,6 +43,15 @@ router.post(
 router.post('/drivers/:driverId/activate', asyncHandler(adminController.activateDriver));
 router.post('/drivers/:driverId/deactivate', asyncHandler(adminController.deactivateDriver));
 router.get('/drivers/:driverId/ledger', asyncHandler(adminController.getDriverLedger));
+router.get('/drivers/:driverId/bookings', asyncHandler(adminController.getDriverBookings));
+router.get('/drivers/:driverId/payments', asyncHandler(adminController.getDriverPayments));
+router.get('/drivers/:driverId/documents', asyncHandler(adminController.getDriverDocuments));
+router.patch(
+  '/drivers/:driverId/documents/:documentId',
+  validateBody(adminUpdateDocumentStatusSchema),
+  asyncHandler(adminController.updateDriverDocumentStatus),
+);
+router.get('/drivers/:driverId/earnings', asyncHandler(adminController.getDriverEarnings));
 
 router.get('/customers', asyncHandler(adminController.listCustomers));
 router.get('/customers/:customerId', asyncHandler(adminController.getCustomerDetails));

@@ -2,10 +2,13 @@ import type { JsonObject } from 'swagger-ui-express';
 import {
   BALANCE_PAYMENT_MODES,
   BOOKING_STATUSES,
+  DOCUMENT_VERIFICATION_STATUSES,
+  DRIVER_DOCUMENT_KEYS,
   DRIVER_STATUSES,
   FUEL_TYPES,
   MARKUP_TYPES,
   PAYMENT_STATUSES,
+  PAYMENT_TYPES,
   SETTLEMENT_DIRECTIONS,
   SETTLEMENT_MODES,
   TERMS_AUDIENCES,
@@ -798,6 +801,66 @@ export function buildSwaggerSpec(): JsonObject {
           pathParam('driverId', 'Driver user ID'),
           queryParam('from', { type: 'string', format: 'date' }, 'Filter start date'),
           queryParam('to', { type: 'string', format: 'date' }, 'Filter end date'),
+        ],
+      }),
+    },
+    '/api/v1/admin/drivers/{driverId}/bookings': {
+      get: op('Admin', 'Get booking history for a specific driver', {
+        parameters: [
+          pathParam('driverId', 'Driver user ID'),
+          queryParam('status', { type: 'string', enum: [...BOOKING_STATUSES] }, 'Booking status'),
+          queryParam('from', { type: 'string', format: 'date' }, 'Start date'),
+          queryParam('to', { type: 'string', format: 'date' }, 'End date'),
+        ],
+      }),
+    },
+    '/api/v1/admin/drivers/{driverId}/payments': {
+      get: op('Admin', 'Get payment history and totals for a specific driver', {
+        parameters: [
+          pathParam('driverId', 'Driver user ID'),
+          queryParam('status', { type: 'string', enum: [...PAYMENT_STATUSES] }, 'Payment status'),
+          queryParam('type', { type: 'string', enum: [...PAYMENT_TYPES] }, 'Payment type'),
+          queryParam('from', { type: 'string', format: 'date' }, 'Start date'),
+          queryParam('to', { type: 'string', format: 'date' }, 'End date'),
+        ],
+      }),
+    },
+    '/api/v1/admin/drivers/{driverId}/documents': {
+      get: op('Admin', 'View uploaded KYC documents and verification status for a driver', {
+        parameters: [pathParam('driverId', 'Driver user ID')],
+      }),
+    },
+    '/api/v1/admin/drivers/{driverId}/documents/{documentId}': {
+      patch: op('Admin', 'Update verification status for a driver document', {
+        parameters: [
+          pathParam('driverId', 'Driver user ID'),
+          {
+            name: 'documentId',
+            in: 'path',
+            required: true,
+            description: 'Document key',
+            schema: { type: 'string', enum: [...DRIVER_DOCUMENT_KEYS] },
+          },
+        ],
+        requestBody: jsonBody({
+          type: 'object',
+          required: ['status'],
+          properties: {
+            status: { type: 'string', enum: [...DOCUMENT_VERIFICATION_STATUSES] },
+            rejectionReason: {
+              type: 'string',
+              example: 'Document photo is blurry or cropped',
+            },
+          },
+        }),
+      }),
+    },
+    '/api/v1/admin/drivers/{driverId}/earnings': {
+      get: op('Admin', 'Get earnings, trip counts, ledger, and monthly summary for a driver', {
+        parameters: [
+          pathParam('driverId', 'Driver user ID'),
+          queryParam('from', { type: 'string', format: 'date' }, 'Start date'),
+          queryParam('to', { type: 'string', format: 'date' }, 'End date'),
         ],
       }),
     },

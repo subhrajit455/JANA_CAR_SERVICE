@@ -1,7 +1,15 @@
-import { DriverProfileModel } from '../models/driver-profile.model.js';
+import type { DriverDocumentKey } from '../constants/enums.js';
+import { DriverProfileModel, type IDriverProfile } from '../models/driver-profile.model.js';
 import { UserModel } from '../models/user.model.js';
 import { encryptSensitive, maskAadhaar, maskPan } from '../utils/crypto.util.js';
 import { AppError } from '../utils/response.util.js';
+
+function resetDocumentVerification(profile: IDriverProfile, key: DriverDocumentKey): void {
+  profile.documentVerifications = {
+    ...(profile.documentVerifications ?? {}),
+    [key]: { status: 'pending' },
+  };
+}
 
 export async function getDriverOwnProfile(userId: string) {
   const [user, profile] = await Promise.all([
@@ -105,36 +113,46 @@ export async function updateDriverProfile(
 
   if (input.dob) profile.dob = new Date(input.dob);
   if (input.upiId) profile.upiId = input.upiId;
-  if (input.photoPath) profile.photoPath = input.photoPath;
+  if (input.photoPath) {
+    profile.photoPath = input.photoPath;
+    resetDocumentVerification(profile, 'photo');
+  }
 
   if (input.aadhaarNumber) {
     profile.aadhaarEncrypted = encryptSensitive(input.aadhaarNumber);
     profile.aadhaarMasked = maskAadhaar(input.aadhaarNumber);
+    resetDocumentVerification(profile, 'aadhaar');
     identityChanged = true;
   }
   if (input.panNumber) {
     profile.panEncrypted = encryptSensitive(input.panNumber);
     profile.panMasked = maskPan(input.panNumber);
+    resetDocumentVerification(profile, 'pan');
     identityChanged = true;
   }
   if (input.licenceNumber) {
     profile.licenceNumber = input.licenceNumber.toUpperCase();
+    resetDocumentVerification(profile, 'licence');
     identityChanged = true;
   }
   if (input.licenceExpiry) {
     profile.licenceExpiry = new Date(input.licenceExpiry);
+    resetDocumentVerification(profile, 'licence');
     identityChanged = true;
   }
   if (input.aadhaarDocPath) {
     profile.documents.aadhaarDocPath = input.aadhaarDocPath;
+    resetDocumentVerification(profile, 'aadhaar');
     identityChanged = true;
   }
   if (input.panDocPath) {
     profile.documents.panDocPath = input.panDocPath;
+    resetDocumentVerification(profile, 'pan');
     identityChanged = true;
   }
   if (input.licenceDocPath) {
     profile.documents.licenceDocPath = input.licenceDocPath;
+    resetDocumentVerification(profile, 'licence');
     identityChanged = true;
   }
 
