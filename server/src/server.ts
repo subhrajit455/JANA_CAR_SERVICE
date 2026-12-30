@@ -20,6 +20,7 @@ async function bootstrap() {
   const app = createApp();
   app.listen(ENV.PORT, () => {
     console.log(`Jana Car Service API running on http://localhost:${ENV.PORT}`);
+    console.log(`Swagger UI available at http://localhost:${ENV.PORT}/api-docs`);
   });
 }
 

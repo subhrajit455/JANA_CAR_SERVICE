@@ -1,6 +1,7 @@
 import bcrypt from 'bcryptjs';
 import crypto from 'node:crypto';
 import mongoose from 'mongoose';
+import type { BalancePaymentMode, BookingStatus } from '../constants/enums.js';
 import { AuditLogModel } from '../models/audit-log.model.js';
 import { BookingModel } from '../models/booking.model.js';
 import { CarModel } from '../models/car.model.js';
@@ -13,11 +14,17 @@ import { SettlementModel } from '../models/settlement.model.js';
 import { UserModel } from '../models/user.model.js';
 import { WhatsAppLogModel } from '../models/whatsapp-log.model.js';
 import { encryptSensitive, maskAadhaar, maskPan } from '../utils/crypto.util.js';
+import { calculateTripEndCharges } from '../utils/fare.util.js';
 import { AppError } from '../utils/response.util.js';
 import { recordAuditLog } from './audit.service.js';
-import { expireUnansweredConfirmedBookings } from './booking.service.js';
-import { getDriverNetDuePaise } from './ledger.service.js';
+import {
+  cancelBooking,
+  expireUnansweredConfirmedBookings,
+  getBookingByIdForUser,
+} from './booking.service.js';
+import { createBookingLedgerEntry, getDriverNetDuePaise } from './ledger.service.js';
 import { notifyUser } from './notification.service.js';
+import { refundAdvancePayment } from './payment.service.js';
 
 export async function listDriversForAdmin(status?: string) {
   const filter: Record<string, unknown> = {};
@@ -286,9 +293,9 @@ export async function createDriverByAdmin(
           licenceNumber: input.licenceNumber.toUpperCase(),
           licenceExpiry: new Date(input.licenceExpiry),
           documents: {
-            aadhaarDocPath: 'seed-aadhaar.png',
-            panDocPath: 'seed-pan.png',
-            licenceDocPath: 'seed-licence.png',
+            aadhaarDocPath: 'seed-aadhaar.svg',
+            panDocPath: 'seed-pan.svg',
+            licenceDocPath: 'seed-licence.svg',
           },
           address: {
             house: input.house,
@@ -569,4 +576,476 @@ export async function listWhatsAppLogs() {
     .sort({ createdAt: -1 })
     .limit(100)
     .lean();
+}
+
+const ADMIN_ALLOWED_TRANSITIONS: Record<BookingStatus, BookingStatus[]> = {
+  PENDING_PAYMENT: ['CANCELLED'],
+  CONFIRMED: ['REJECTED', 'CANCELLED', 'REFUNDED'],
+  ACCEPTED: ['CANCELLED', 'REFUNDED'],
+  STARTED: ['ENDED'],
+  ENDED: ['PAID'],
+  PAID: ['SETTLED'],
+  SETTLED: [],
+  CANCELLED: ['REFUNDED'],
+  REJECTED: ['REFUNDED'],
+  REFUNDED: [],
+};
+
+export async function getBookingDetailsForAdmin(bookingId: string) {
+  const details = await getBookingByIdForUser({
+    bookingId,
+    userId: '',
+    role: 'admin',
+  });
+
+  const [ledgerEntry, auditLogs] = await Promise.all([
+    LedgerEntryModel.findOne({ bookingId })
+      .populate('settlementId', 'direction amountPaise mode reference settledDate note')
+      .lean(),
+    AuditLogModel.find({ targetType: 'booking', targetId: bookingId })
+      .populate('adminId', 'name email')
+      .sort({ createdAt: -1 })
+      .lean(),
+  ]);
+
+  return {
+    ...details,
+    ledgerEntry,
+    auditLogs,
+  };
+}
+
+export async function cancelBookingByAdmin(adminId: string, bookingId: string, reason: string) {
+  const booking = await cancelBooking({
+    bookingId,
+    actorId: adminId,
+    actorRole: 'admin',
+    reason,
+  });
+
+  await recordAuditLog({
+    adminId,
+    action: 'ADMIN_CANCEL_BOOKING',
+    targetType: 'booking',
+    targetId: bookingId,
+    details: {
+      bookingCode: booking.bookingCode,
+      status: booking.status,
+      refundAmountPaise: booking.refundAmountPaise,
+      reason,
+    },
+  });
+
+  return booking;
+}
+
+export async function updateBookingStatusByAdmin(params: {
+  adminId: string;
+  bookingId: string;
+  status: BookingStatus;
+  reason?: string;
+  balanceMode?: BalancePaymentMode;
+}) {
+  await expireUnansweredConfirmedBookings({ _id: params.bookingId });
+
+  const booking = await BookingModel.findById(params.bookingId);
+  if (!booking) throw new AppError('Booking not found', 404, 'NOT_FOUND');
+
+  const previousStatus = booking.status;
+  if (previousStatus === params.status) {
+    throw new AppError(`Booking is already in ${params.status} status`, 400, 'NO_OP_STATUS');
+  }
+
+  if (!ADMIN_ALLOWED_TRANSITIONS[previousStatus]?.includes(params.status)) {
+    throw new AppError(
+      `Administrative transition from ${previousStatus} to ${params.status} is not permitted`,
+      400,
+      'ADMIN_STATUS_NOT_PERMITTED',
+    );
+  }
+
+  if (params.status === 'CANCELLED' && ['PENDING_PAYMENT', 'CONFIRMED', 'ACCEPTED'].includes(previousStatus)) {
+    const cancelled = await cancelBooking({
+      bookingId: params.bookingId,
+      actorId: params.adminId,
+      actorRole: 'admin',
+      reason: params.reason ?? 'Cancelled by admin',
+    });
+
+    await recordAuditLog({
+      adminId: params.adminId,
+      action: 'ADMIN_UPDATE_BOOKING_STATUS',
+      targetType: 'booking',
+      targetId: params.bookingId,
+      details: {
+        previousStatus,
+        newStatus: cancelled.status,
+        reason: params.reason,
+        refundAmountPaise: cancelled.refundAmountPaise,
+      },
+    });
+
+    return cancelled;
+  }
+
+  if (
+    params.status === 'REFUNDED' &&
+    ['CONFIRMED', 'ACCEPTED', 'CANCELLED', 'REJECTED'].includes(previousStatus)
+  ) {
+    const reason = params.reason ?? 'Refunded by admin';
+    const session = await mongoose.startSession();
+    try {
+      session.startTransaction();
+
+      const existingRefund = await PaymentModel.findOne({
+        bookingId: booking._id,
+        type: 'refund',
+        status: 'refunded',
+      }).session(session);
+      if (existingRefund) {
+        throw new AppError('Booking advance has already been refunded', 409, 'ALREADY_REFUNDED');
+      }
+
+      const paidAdvance = await PaymentModel.findOne({
+        bookingId: booking._id,
+        type: 'advance',
+        status: 'paid',
+      }).session(session);
+      if (!paidAdvance || paidAdvance.amountPaise <= 0) {
+        throw new AppError('No paid advance found to refund', 400, 'NO_PAID_ADVANCE');
+      }
+
+      await refundAdvancePayment({
+        booking,
+        amountPaise: paidAdvance.amountPaise,
+        reason,
+        actorId: params.adminId,
+        session,
+      });
+
+      booking.status = 'REFUNDED';
+      booking.refundAmountPaise = paidAdvance.amountPaise;
+      booking.cancelledBy = booking.cancelledBy ?? 'admin';
+      booking.cancellationReason = booking.cancellationReason ?? reason;
+      await booking.save({ session });
+
+      await recordAuditLog({
+        adminId: params.adminId,
+        action: 'ADMIN_UPDATE_BOOKING_STATUS',
+        targetType: 'booking',
+        targetId: params.bookingId,
+        details: {
+          previousStatus,
+          newStatus: 'REFUNDED',
+          refundAmountPaise: paidAdvance.amountPaise,
+          reason,
+        },
+        session,
+      });
+
+      await session.commitTransaction();
+    } catch (err) {
+      await session.abortTransaction();
+      throw err;
+    } finally {
+      session.endSession();
+    }
+
+    await notifyUser({
+      userId: String(booking.customerId),
+      title: 'Booking Refunded',
+      message: `Advance of ₹${(booking.refundAmountPaise / 100).toFixed(2)} for ${booking.bookingCode} has been refunded by admin.`,
+      type: 'refund',
+      bookingId: String(booking._id),
+    });
+
+    return booking;
+  }
+
+  if (previousStatus === 'CONFIRMED' && params.status === 'REJECTED') {
+    const reason = params.reason ?? 'Rejected by admin';
+    const session = await mongoose.startSession();
+    try {
+      session.startTransaction();
+
+      const paidAdvance = await PaymentModel.findOne({
+        bookingId: booking._id,
+        type: 'advance',
+        status: 'paid',
+      }).session(session);
+
+      if (paidAdvance && paidAdvance.amountPaise > 0) {
+        await refundAdvancePayment({
+          booking,
+          amountPaise: paidAdvance.amountPaise,
+          reason,
+          actorId: params.adminId,
+          session,
+        });
+        booking.status = 'REFUNDED';
+        booking.refundAmountPaise = paidAdvance.amountPaise;
+      } else {
+        booking.status = 'REJECTED';
+      }
+      booking.rejectionReason = reason;
+      await booking.save({ session });
+
+      await recordAuditLog({
+        adminId: params.adminId,
+        action: 'ADMIN_UPDATE_BOOKING_STATUS',
+        targetType: 'booking',
+        targetId: params.bookingId,
+        details: {
+          previousStatus,
+          newStatus: booking.status,
+          refundAmountPaise: booking.refundAmountPaise,
+          reason,
+        },
+        session,
+      });
+
+      await session.commitTransaction();
+    } catch (err) {
+      await session.abortTransaction();
+      throw err;
+    } finally {
+      session.endSession();
+    }
+
+    await notifyUser({
+      userId: String(booking.customerId),
+      title: booking.refundAmountPaise > 0 ? 'Booking Rejected & Refunded' : 'Booking Rejected',
+      message: `Booking ${booking.bookingCode} was marked rejected (${reason}).`,
+      type: booking.refundAmountPaise > 0 ? 'refund' : 'cancellation',
+      bookingId: String(booking._id),
+    });
+
+    return booking;
+  }
+
+  if (previousStatus === 'STARTED' && params.status === 'ENDED') {
+    const actualEndTime = new Date();
+    const actualStart = booking.actualStartTime ?? booking.startTime;
+    const elapsedHours = Math.max(
+      0.1,
+      (actualEndTime.getTime() - actualStart.getTime()) / (1000 * 60 * 60),
+    );
+    const endCharges = calculateTripEndCharges({
+      tripType: booking.tripType,
+      bookedHours: booking.bookedHours,
+      actualHours: elapsedHours,
+      extraHourRatePaise: booking.extraHourRatePaise,
+      totalPaise: booking.totalPaise,
+      advancePaise: booking.advancePaise,
+    });
+
+    booking.actualEndTime = actualEndTime;
+    booking.extraHours = endCharges.extraHours;
+    booking.extraChargePaise = endCharges.extraChargePaise;
+    booking.balancePaise = endCharges.balancePaise;
+    booking.status = 'ENDED';
+    await booking.save();
+
+    await recordAuditLog({
+      adminId: params.adminId,
+      action: 'ADMIN_UPDATE_BOOKING_STATUS',
+      targetType: 'booking',
+      targetId: params.bookingId,
+      details: { previousStatus, newStatus: 'ENDED', reason: params.reason },
+    });
+
+    await notifyUser({
+      userId: String(booking.customerId),
+      title: 'Trip Closed by Admin',
+      message: `Trip ${booking.bookingCode} was closed. Balance due: ₹${(endCharges.balancePaise / 100).toFixed(2)}.`,
+      type: 'trip_ended_balance',
+      bookingId: String(booking._id),
+    });
+
+    return booking;
+  }
+
+  if (previousStatus === 'ENDED' && params.status === 'PAID') {
+    const mode: BalancePaymentMode = params.balanceMode ?? 'qr';
+    const session = await mongoose.startSession();
+    try {
+      session.startTransaction();
+
+      booking.status = 'PAID';
+      booking.balanceMode = mode;
+      await booking.save({ session });
+
+      await PaymentModel.create(
+        [
+          {
+            bookingId: booking._id,
+            customerId: booking.customerId,
+            type: 'balance',
+            mode: mode === 'qr' ? 'upi_qr' : 'cash',
+            amountPaise: booking.balancePaise,
+            transactionRef: `BAL-ADM-${booking.bookingCode}`,
+            status: 'paid',
+            verifiedBy: new mongoose.Types.ObjectId(params.adminId),
+            verifiedAt: new Date(),
+          },
+        ],
+        { session },
+      );
+
+      await createBookingLedgerEntry({
+        bookingId: String(booking._id),
+        driverId: String(booking.driverId),
+        advancePaise: booking.advancePaise,
+        markupPaise: booking.markupPaise,
+        driverChargePaise: booking.driverChargePaise,
+        extraChargePaise: booking.extraChargePaise,
+        amountDuePaise: booking.amountDuePaise,
+        description: `${booking.tripType.toUpperCase()} trip ${booking.bookingCode}`,
+        createdBy: params.adminId,
+        session,
+      });
+
+      await recordAuditLog({
+        adminId: params.adminId,
+        action: 'ADMIN_UPDATE_BOOKING_STATUS',
+        targetType: 'booking',
+        targetId: params.bookingId,
+        details: { previousStatus, newStatus: 'PAID', balanceMode: mode, reason: params.reason },
+        session,
+      });
+
+      await session.commitTransaction();
+    } catch (err) {
+      await session.abortTransaction();
+      throw err;
+    } finally {
+      session.endSession();
+    }
+
+    await notifyUser({
+      userId: String(booking.customerId),
+      title: 'Balance Payment Confirmed',
+      message: `Balance payment of ₹${(booking.balancePaise / 100).toFixed(2)} for ${booking.bookingCode} confirmed by admin.`,
+      type: 'payment_received',
+      bookingId: String(booking._id),
+    });
+
+    return booking;
+  }
+
+  if (previousStatus === 'PAID' && params.status === 'SETTLED') {
+    const ledgerEntry = await LedgerEntryModel.findOne({ bookingId: booking._id }).lean();
+    if (!ledgerEntry || !ledgerEntry.settled) {
+      throw new AppError(
+        'Booking ledger entry must be settled via a driver settlement before marking booking SETTLED',
+        400,
+        'LEDGER_NOT_SETTLED',
+      );
+    }
+
+    booking.status = 'SETTLED';
+    await booking.save();
+
+    await recordAuditLog({
+      adminId: params.adminId,
+      action: 'ADMIN_UPDATE_BOOKING_STATUS',
+      targetType: 'booking',
+      targetId: params.bookingId,
+      details: { previousStatus, newStatus: 'SETTLED', reason: params.reason },
+    });
+
+    return booking;
+  }
+
+  throw new AppError(
+    `Administrative transition from ${previousStatus} to ${params.status} is not permitted`,
+    400,
+    'ADMIN_STATUS_NOT_PERMITTED',
+  );
+}
+
+export async function getBookingPaymentsForAdmin(bookingId: string) {
+  const booking = await BookingModel.findById(bookingId)
+    .select('bookingCode status advancePaise balancePaise totalPaise extraChargePaise refundAmountPaise')
+    .lean();
+
+  if (!booking) throw new AppError('Booking not found', 404, 'NOT_FOUND');
+
+  const payments = await PaymentModel.find({ bookingId })
+    .populate('customerId', 'name phone email')
+    .populate('verifiedBy', 'name')
+    .populate('refundMarkedBy', 'name')
+    .sort({ createdAt: -1 })
+    .lean();
+
+  let advancePaidPaise = 0;
+  let balancePaidPaise = 0;
+  let refundedPaise = 0;
+  let refundPendingPaise = 0;
+
+  for (const p of payments) {
+    if (p.type === 'advance' && p.status === 'paid') advancePaidPaise += p.amountPaise;
+    else if (p.type === 'balance' && p.status === 'paid') balancePaidPaise += p.amountPaise;
+    else if (p.type === 'refund' && p.status === 'refunded') refundedPaise += p.amountPaise;
+    else if (p.status === 'refund_pending') refundPendingPaise += p.amountPaise;
+  }
+
+  return {
+    bookingId: String(booking._id),
+    bookingCode: booking.bookingCode,
+    bookingStatus: booking.status,
+    summary: {
+      advancePaidPaise,
+      balancePaidPaise,
+      refundedPaise,
+      refundPendingPaise,
+      netCollectedPaise: Math.max(0, advancePaidPaise + balancePaidPaise - refundedPaise),
+    },
+    payments,
+  };
+}
+
+export async function getBookingLedgerForAdmin(bookingId: string) {
+  const booking = await BookingModel.findById(bookingId)
+    .select(
+      'bookingCode status tripType bookedHours extraHours driverChargePaise markupPaise totalPaise extraHourRatePaise extraChargePaise advancePercent advancePaise balancePaise balanceMode amountDuePaise refundAmountPaise actualStartTime actualEndTime createdAt',
+    )
+    .lean();
+
+  if (!booking) throw new AppError('Booking not found', 404, 'NOT_FOUND');
+
+  const ledgerEntry = await LedgerEntryModel.findOne({ bookingId })
+    .populate('driverId', 'name phone email')
+    .populate('createdBy', 'name role')
+    .populate('settlementId', 'direction amountPaise mode reference settledDate note')
+    .lean();
+
+  const settlement =
+    ledgerEntry && typeof ledgerEntry.settlementId === 'object' && ledgerEntry.settlementId
+      ? ledgerEntry.settlementId
+      : null;
+
+  return {
+    bookingId: String(booking._id),
+    bookingCode: booking.bookingCode,
+    bookingStatus: booking.status,
+    financials: {
+      tripType: booking.tripType,
+      bookedHours: booking.bookedHours,
+      extraHours: booking.extraHours,
+      driverChargePaise: booking.driverChargePaise,
+      markupPaise: booking.markupPaise,
+      totalPaise: booking.totalPaise,
+      extraHourRatePaise: booking.extraHourRatePaise,
+      extraChargePaise: booking.extraChargePaise,
+      advancePercent: booking.advancePercent,
+      advancePaise: booking.advancePaise,
+      balancePaise: booking.balancePaise,
+      balanceMode: booking.balanceMode ?? null,
+      amountDuePaise: booking.amountDuePaise,
+      refundAmountPaise: booking.refundAmountPaise,
+    },
+    ledgerEntry,
+    settlement,
+  };
 }

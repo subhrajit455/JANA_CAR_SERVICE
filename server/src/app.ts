@@ -3,7 +3,9 @@ import cors from 'cors';
 import express, { type Request } from 'express';
 import helmet from 'helmet';
 import morgan from 'morgan';
+import swaggerUi from 'swagger-ui-express';
 import { ENV } from './config/env.js';
+import { buildSwaggerSpec } from './config/swagger.js';
 import { errorMiddleware } from './middlewares/error.middleware.js';
 import adminRoutes from './routes/admin.routes.js';
 import authRoutes from './routes/auth.routes.js';
@@ -22,11 +24,14 @@ import { sendError, sendSuccess } from './utils/response.util.js';
 export function createApp() {
   const app = express();
 
-  if (ENV.NODE_ENV !== 'test') {
-    app.use(morgan(ENV.NODE_ENV === 'production' ? 'combined' : 'dev'));
-  }
-
-  app.use(helmet({ crossOriginResourcePolicy: { policy: 'cross-origin' } }));
+  const apiHelmet = helmet({ crossOriginResourcePolicy: { policy: 'cross-origin' } });
+  app.use((req, res, next) => {
+    if (req.path.startsWith('/api-docs')) {
+      next();
+      return;
+    }
+    apiHelmet(req, res, next);
+  });
   app.use(
     cors({
       origin: ENV.CLIENT_ORIGIN,
@@ -43,6 +48,24 @@ export function createApp() {
   );
   app.use(express.urlencoded({ extended: true }));
   app.use(cookieParser());
+  app.use(morgan('dev'));
+
+  const swaggerSpec = buildSwaggerSpec();
+  app.get('/api-docs.json', (_req, res) => {
+    res.json(swaggerSpec);
+  });
+  app.use(
+    '/api-docs',
+    swaggerUi.serve,
+    swaggerUi.setup(swaggerSpec, {
+      explorer: true,
+      customSiteTitle: 'Jana Car Service API Docs',
+      swaggerOptions: {
+        persistAuthorization: true,
+        withCredentials: true,
+      },
+    }),
+  );
 
   app.get('/api/v1/health', (_req, res) => {
     sendSuccess(res, { status: 'ok', service: 'jana-car-service' });
