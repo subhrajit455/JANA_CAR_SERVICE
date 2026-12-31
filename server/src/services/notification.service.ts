@@ -108,10 +108,78 @@ class MetaWhatsAppProvider implements WhatsAppProvider {
   }
 }
 
+class Fast2SmsWhatsAppProvider implements WhatsAppProvider {
+  async send(payload: WhatsAppMessagePayload): Promise<void> {
+    const apiKey = ENV.FAST2SMS_API_KEY;
+    if (!apiKey) {
+      await WhatsAppLogModel.create({
+        userId: payload.userId,
+        phone: payload.phone,
+        templateName: payload.templateName,
+        message: payload.message,
+        provider: 'fast2sms',
+        status: 'failed',
+        errorMessage: 'Missing FAST2SMS_API_KEY',
+      });
+      return;
+    }
+
+    const digits = payload.phone.replace(/\D/g, '');
+    const numbers = digits.startsWith('91') && digits.length === 12 ? digits.slice(2) : digits.slice(-10);
+
+    try {
+      const response = await fetch('https://www.fast2sms.com/dev/whatsapp', {
+        method: 'POST',
+        headers: {
+          authorization: apiKey,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          ...(ENV.FAST2SMS_WHATSAPP_NUMBER_ID
+            ? { phone_number_id: ENV.FAST2SMS_WHATSAPP_NUMBER_ID }
+            : {}),
+          message_id: payload.templateName,
+          numbers,
+          variables_values: payload.templateParams?.length
+            ? payload.templateParams.join('|')
+            : payload.message,
+        }),
+      });
+
+      const responseText = await response.text();
+      await WhatsAppLogModel.create({
+        userId: payload.userId,
+        phone: payload.phone,
+        templateName: payload.templateName,
+        message: payload.message,
+        provider: 'fast2sms',
+        status: response.ok ? 'sent' : 'failed',
+        providerResponse: response.ok ? responseText : undefined,
+        errorMessage: response.ok ? undefined : responseText,
+      });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Unknown Fast2SMS WhatsApp error';
+      await WhatsAppLogModel.create({
+        userId: payload.userId,
+        phone: payload.phone,
+        templateName: payload.templateName,
+        message: payload.message,
+        provider: 'fast2sms',
+        status: 'failed',
+        errorMessage: message,
+      });
+    }
+  }
+}
+
 function getWhatsAppProvider(): WhatsAppProvider {
-  return ENV.WHATSAPP_PROVIDER === 'meta'
-    ? new MetaWhatsAppProvider()
-    : new MockWhatsAppProvider();
+  if (ENV.WHATSAPP_PROVIDER === 'meta') {
+    return new MetaWhatsAppProvider();
+  }
+  if (ENV.WHATSAPP_PROVIDER === 'fast2sms') {
+    return new Fast2SmsWhatsAppProvider();
+  }
+  return new MockWhatsAppProvider();
 }
 
 export interface NotifyUserInput {

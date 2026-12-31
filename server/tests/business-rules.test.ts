@@ -1,11 +1,13 @@
+import bcrypt from 'bcryptjs';
+import mongoose from 'mongoose';
 import crypto from 'node:crypto';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 vi.hoisted(() => {
   process.env.PAYMENT_PROVIDER = 'mock';
-  process.env.RAZORPAY_KEY_SECRET =
-    process.env.RAZORPAY_KEY_SECRET || 'rzp_test_unit_secret_123456';
+  process.env.RAZORPAY_KEY_SECRET = 'rzp_test_unit_secret_123456';
+  process.env.RAZORPAY_WEBHOOK_SECRET = '';
 });
 
 import { createApp } from '../src/app.js';
@@ -18,6 +20,7 @@ import { LedgerEntryModel } from '../src/models/ledger-entry.model.js';
 import { NotificationModel } from '../src/models/notification.model.js';
 import { OtpModel } from '../src/models/otp.model.js';
 import { PaymentModel } from '../src/models/payment.model.js';
+import { PayoutRequestModel } from '../src/models/payout-request.model.js';
 import { SavedPlaceModel } from '../src/models/saved-place.model.js';
 import { SettingsModel } from '../src/models/settings.model.js';
 import { SettlementModel } from '../src/models/settlement.model.js';
@@ -54,6 +57,7 @@ describe('Jana Car Service — Brief VAIS/DEV-29-12/2026-001 Full Backend Tests'
       SavedPlaceModel.deleteMany({}),
       BookingModel.deleteMany({}),
       PaymentModel.deleteMany({}),
+      PayoutRequestModel.deleteMany({}),
       LedgerEntryModel.deleteMany({}),
       SettlementModel.deleteMany({}),
       SettingsModel.deleteMany({}),
@@ -364,6 +368,26 @@ describe('Jana Car Service — Brief VAIS/DEV-29-12/2026-001 Full Backend Tests'
       });
       expect(booking.status).toBe('PENDING_PAYMENT');
 
+      // Duplicate unpaid booking attempt reuses same draft & is omitted from My Bookings until paid
+      const duplicateDraft = await createBooking({
+        customerId,
+        driverId: String(driverUser._id),
+        carId,
+        tripType: 'single',
+        pickupAddress: 'Park Street, Kolkata',
+        lat: 22.555,
+        lng: 88.352,
+        dropAddress: 'Salt Lake, Kolkata',
+        dropLat: 22.579,
+        dropLng: 88.434,
+        startTime: start.toISOString(),
+        expectedHours: 2,
+      });
+      expect(String(duplicateDraft._id)).toBe(String(booking._id));
+
+      const unpaidListRes = await request(app).get('/api/v1/bookings').set('Cookie', custCookie);
+      expect(unpaidListRes.body.data).toHaveLength(0);
+
       const orderRes = await request(app)
         .post('/api/v1/payments/orders')
         .set('Cookie', custCookie)
@@ -654,6 +678,286 @@ describe('Jana Car Service — Brief VAIS/DEV-29-12/2026-001 Full Backend Tests'
       // Verify notifications collection received events
       const notifCount = await NotificationModel.countDocuments();
       expect(notifCount).toBeGreaterThanOrEqual(4);
+    });
+  });
+
+  describe('5. Per-KM pricing, radius expansion, cancel lock, driver privacy, bank & payout requests', () => {
+    it('calculates Per-KM fixed single/round fares vs dynamic hourly fares', () => {
+      const oneWay = calculateTripPricing({
+        tripType: 'single',
+        singleTripChargePaise: 30000,
+        roundTripChargePaise: 50000,
+        hourlyRatePaise: 25000,
+        minimumHours: 2,
+        distanceKm: 100,
+        perKmRatePaise: 1200,
+        markupType: 'fixed',
+        markupValue: 20000,
+        advancePercent: 20,
+      });
+      expect(oneWay.billableKm).toBe(100);
+      expect(oneWay.driverChargePaise).toBe(150000);
+      expect(oneWay.totalPaise).toBe(170000);
+
+      const oneWayEnd = calculateTripEndCharges({
+        tripType: 'single',
+        bookedHours: oneWay.billedHours,
+        actualHours: 6.5,
+        extraHourRatePaise: 30000,
+        totalPaise: oneWay.totalPaise,
+        advancePaise: oneWay.advancePaise,
+      });
+      expect(oneWayEnd.extraHours).toBe(0);
+      expect(oneWayEnd.extraChargePaise).toBe(0);
+
+      const round = calculateTripPricing({
+        tripType: 'round',
+        singleTripChargePaise: 30000,
+        roundTripChargePaise: 50000,
+        hourlyRatePaise: 25000,
+        minimumHours: 2,
+        distanceKm: 100,
+        perKmRatePaise: 1200,
+        markupType: 'fixed',
+        markupValue: 20000,
+        advancePercent: 20,
+      });
+      expect(round.billableKm).toBe(200);
+      expect(round.driverChargePaise).toBe(290000);
+
+      const hourly = calculateTripPricing({
+        tripType: 'hourly',
+        singleTripChargePaise: 30000,
+        roundTripChargePaise: 50000,
+        hourlyRatePaise: 25000,
+        driverHourlyRatePaise: 35000,
+        minimumHours: 2,
+        hours: 3,
+        markupType: 'fixed',
+        markupValue: 20000,
+        advancePercent: 20,
+      });
+      expect(hourly.hourlyRateUsedPaise).toBe(35000);
+      expect(hourly.driverChargePaise).toBe(105000);
+    });
+
+    it('enforces radius expansion, customer cancel lock, driver markup privacy, bank masking & payout requests', async () => {
+      const driverPassHash = await bcrypt.hash('Driver@123', 10);
+      const drvUser = await UserModel.create({
+        name: 'KM Payout Driver',
+        email: 'kmpayout@demo.in',
+        phone: '9888777666',
+        passwordHash: driverPassHash,
+        role: 'driver',
+      });
+      await DriverProfileModel.create({
+        userId: drvUser._id,
+        dob: new Date('1990-05-05'),
+        photoPath: 'seed-photo.png',
+        aadhaarEncrypted: 'enc',
+        aadhaarMasked: 'XXXX-XXXX-8888',
+        panEncrypted: 'enc',
+        panMasked: 'XXXXXX888Z',
+        licenceNumber: 'WB01KM9988',
+        licenceExpiry: new Date('2031-01-01'),
+        documents: {
+          aadhaarDocPath: 'seed-aadhaar.svg',
+          panDocPath: 'seed-pan.svg',
+          licenceDocPath: 'seed-licence.svg',
+        },
+        address: {
+          house: '10',
+          street: 'Salt Lake Road',
+          area: 'Salt Lake',
+          city: 'Kolkata',
+          district: 'Kolkata',
+          state: 'West Bengal',
+          pinCode: '700091',
+        },
+        location: { type: 'Point', coordinates: [88.434, 22.579] }, // ~9 km from Park Street
+        upiId: 'kmdriver@okaxis',
+        singleTripChargePaise: 30000,
+        roundTripChargePaise: 50000,
+        perKmRatePaise: 1200,
+        hourlyRatePaise: 30000,
+        status: 'approved',
+        isOnline: true,
+      });
+
+      const otpSend = await request(app).post('/api/v1/auth/otp/send').send({ phone: '9876543210' });
+      const otpVerify = await request(app)
+        .post('/api/v1/auth/otp/verify')
+        .send({ phone: '9876543210', otp: otpSend.body.data.demoOtp });
+      const custCookie = otpVerify.headers['set-cookie']!;
+
+      const drvLogin = await request(app)
+        .post('/api/v1/auth/login')
+        .send({ identifier: 'kmpayout@demo.in', password: 'Driver@123' });
+      expect(drvLogin.status).toBe(200);
+      const drvCookie = drvLogin.headers['set-cookie']!;
+
+      // Radius expansion: search 15km south where primary 3km radius is empty -> expands to 50km
+      await SettingsModel.updateOne({ key: 'platform' }, { $set: { searchRadiusKm: 3 } });
+      const searchRes = await request(app)
+        .get('/api/v1/customers/search-drivers')
+        .set('Cookie', custCookie)
+        .query({
+          lat: 22.42,
+          lng: 88.35,
+          dropLat: 22.579,
+          dropLng: 88.434,
+          tripType: 'single',
+          startTime: new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString(),
+        });
+      expect(searchRes.status).toBe(200);
+      const foundDrv = (searchRes.body.data as Array<{ driverId: string; expandedSearch?: boolean }>).find(
+        (d) => d.driverId === String(drvUser._id),
+      );
+      expect(foundDrv).toBeDefined();
+      expect(foundDrv?.expandedSearch).toBe(true);
+      await SettingsModel.updateOne({ key: 'platform' }, { $set: { searchRadiusKm: 15 } });
+
+      // Driver bank details & masked response
+      const bankRes = await request(app)
+        .patch('/api/v1/drivers/bank-details')
+        .set('Cookie', drvCookie)
+        .send({
+          accountHolderName: 'KM Payout Driver',
+          bankName: 'State Bank of India',
+          ifscCode: 'SBIN0000142',
+          accountNumber: '123456789012',
+        });
+      expect(bankRes.status).toBe(200);
+      expect(bankRes.body.data.bankDetails.accountNumberMasked).toBe('XXXXXXXX9012');
+      expect(bankRes.body.data.bankDetails.accountNumberEncrypted).toBeUndefined();
+
+      // Create booking, pay advance, verify customer cancel lock & cancel-request
+      const custCars = await request(app).get('/api/v1/customers/cars').set('Cookie', custCookie);
+      const carId = custCars.body.data[0]._id as string;
+      const createRes = await request(app)
+        .post('/api/v1/bookings')
+        .set('Cookie', custCookie)
+        .send({
+          driverId: String(drvUser._id),
+          carId,
+          tripType: 'single',
+          pickupAddress: 'Park Street, Kolkata',
+          lat: 22.555,
+          lng: 88.352,
+          dropAddress: 'Salt Lake, Kolkata',
+          dropLat: 22.579,
+          dropLng: 88.434,
+          startTime: new Date(Date.now() + 4 * 60 * 60 * 1000).toISOString(),
+          expectedHours: 2,
+        });
+      expect(createRes.status).toBe(201);
+      const bookingId = createRes.body.data._id as string;
+
+      // Update settings back to fixed 20000 markup before checking payout receivable math
+      await SettingsModel.updateOne({ key: 'platform' }, { $set: { markupValue: 20000 } });
+
+      const orderRes = await request(app)
+        .post('/api/v1/payments/orders')
+        .set('Cookie', custCookie)
+        .send({ bookingId });
+      await request(app).post('/api/v1/webhooks/razorpay').send({
+        event: 'payment.captured',
+        event_id: 'evt_phase6_1001',
+        payload: {
+          payment: {
+            entity: {
+              id: 'pay_phase6_1001',
+              order_id: orderRes.body.data.orderId,
+              amount: createRes.body.data.advancePaise,
+            },
+          },
+        },
+      });
+
+      const blockedCancel = await request(app)
+        .post(`/api/v1/bookings/${bookingId}/cancel`)
+        .set('Cookie', custCookie)
+        .send({ reason: 'Changed my mind' });
+      expect(blockedCancel.status).toBe(403);
+
+      const reqCancel = await request(app)
+        .post(`/api/v1/bookings/${bookingId}/cancel-request`)
+        .set('Cookie', custCookie)
+        .send({ reason: 'Emergency reschedule' });
+      expect(reqCancel.status).toBe(200);
+      expect(reqCancel.body.data.requested).toBe(true);
+
+      // Driver sees NO markup/total on booking list/detail
+      const drvBookingsRes = await request(app).get('/api/v1/bookings').set('Cookie', drvCookie);
+      const drvBooking = drvBookingsRes.body.data[0];
+      expect(drvBooking.markupPaise).toBeUndefined();
+      expect(drvBooking.totalPaise).toBeUndefined();
+
+      // Accept, ping location via batched endpoint, start, end & collect QR so ledger gets credited
+      await request(app).post(`/api/v1/bookings/${bookingId}/accept`).set('Cookie', drvCookie);
+      const pingRes = await request(app)
+        .patch('/api/v1/drivers/location')
+        .set('Cookie', drvCookie)
+        .send({ lat: 22.56, lng: 88.36, bookingId });
+      expect(pingRes.status).toBe(200);
+
+      const updatedCustDetail = await request(app)
+        .get(`/api/v1/bookings/${bookingId}`)
+        .set('Cookie', custCookie);
+      const otpCode = updatedCustDetail.body.data.otpCode as string;
+      await request(app)
+        .post(`/api/v1/bookings/${bookingId}/start`)
+        .set('Cookie', drvCookie)
+        .send({ otp: otpCode });
+      await request(app).post(`/api/v1/bookings/${bookingId}/end`).set('Cookie', drvCookie);
+      await request(app).post(`/api/v1/bookings/${bookingId}/qr/confirm`).set('Cookie', drvCookie);
+
+      // Driver ledger strips markup and computes receivableFromAdminPaise / payableToAdminPaise
+      const drvLedgerRes = await request(app)
+        .get('/api/v1/drivers/ledger')
+        .set('Cookie', drvCookie);
+      expect(drvLedgerRes.status).toBe(200);
+      expect(drvLedgerRes.body.data.entries[0].markupPaise).toBeUndefined();
+      const receivable = drvLedgerRes.body.data.receivableFromAdminPaise as number;
+      const payable = drvLedgerRes.body.data.payableToAdminPaise as number;
+      expect(typeof receivable).toBe('number');
+      expect(typeof payable).toBe('number');
+
+      // Seed a positive receivable ledger entry with distinct bookingId so both buckets & payout request are tested
+      if (drvLedgerRes.body.data.netDuePaise <= 0) {
+        await LedgerEntryModel.create({
+          bookingId: new mongoose.Types.ObjectId(),
+          driverId: drvUser._id,
+          advancePaise: payable + 40000,
+          markupPaise: 10000,
+          driverChargePaise: 100000,
+          extraChargePaise: 0,
+          amountDuePaise: payable + 30000,
+          settled: false,
+          description: 'Test receivable adjustment',
+          createdBy: drvUser._id,
+        });
+      }
+
+      const freshLedger = await request(app)
+        .get('/api/v1/drivers/ledger')
+        .set('Cookie', drvCookie);
+      const availablePaise = freshLedger.body.data.netDuePaise as number;
+      expect(availablePaise).toBeGreaterThan(0);
+
+      const badPayout = await request(app)
+        .post('/api/v1/drivers/payout-requests')
+        .set('Cookie', drvCookie)
+        .send({ amountRupees: availablePaise / 100 + 500, method: 'bank' });
+      expect(badPayout.status).toBe(400);
+
+      const goodPayout = await request(app)
+        .post('/api/v1/drivers/payout-requests')
+        .set('Cookie', drvCookie)
+        .send({ amountRupees: Math.floor(availablePaise / 100), method: 'bank', note: 'Weekly settle' });
+      expect(goodPayout.status).toBe(201);
+      expect(goodPayout.body.data.status).toBe('pending');
+      expect(goodPayout.body.data.destinationLabel).toContain('XXXXXXXX9012');
     });
   });
 });

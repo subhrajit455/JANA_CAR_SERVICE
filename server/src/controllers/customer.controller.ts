@@ -11,7 +11,10 @@ export async function getProfile(req: Request, res: Response): Promise<Response>
 }
 
 export async function updateProfile(req: Request, res: Response): Promise<Response> {
-  const data = await customerService.updateCustomerProfile(req.user!.userId, req.body);
+  const data = await customerService.updateCustomerProfile(req.user!.userId, {
+    ...req.body,
+    photoPath: req.file?.filename,
+  });
   return sendSuccess(res, data);
 }
 
@@ -92,10 +95,12 @@ export async function searchDrivers(req: Request, res: Response): Promise<Respon
   const drivers = await customerService.searchNearbyDrivers({
     lat: Number(q.lat),
     lng: Number(q.lng),
+    dropLat: q.dropLat !== undefined ? Number(q.dropLat) : undefined,
+    dropLng: q.dropLng !== undefined ? Number(q.dropLng) : undefined,
     tripType: (q.tripType as TripType) ?? 'hourly',
     startTime: String(q.startTime),
     expectedHours: Number(q.expectedHours ?? 2),
-    sortBy: (q.sortBy as 'nearest' | 'cheapest' | 'best_match') ?? 'best_match',
+    sortBy: (q.sortBy as 'nearest' | 'cheapest' | 'best_match') ?? 'nearest',
     maxTotalRupees: q.maxTotalRupees ? Number(q.maxTotalRupees) : undefined,
     maxDistanceKm: q.maxDistanceKm ? Number(q.maxDistanceKm) : undefined,
     minRating: q.minRating ? Number(q.minRating) : undefined,

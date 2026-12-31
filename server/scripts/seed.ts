@@ -15,6 +15,7 @@ import { LedgerEntryModel } from '../src/models/ledger-entry.model.js';
 import { NotificationModel } from '../src/models/notification.model.js';
 import { OtpModel } from '../src/models/otp.model.js';
 import { PaymentModel } from '../src/models/payment.model.js';
+import { PayoutRequestModel } from '../src/models/payout-request.model.js';
 import { ReviewModel } from '../src/models/review.model.js';
 import { SavedPlaceModel } from '../src/models/saved-place.model.js';
 import { SettingsModel } from '../src/models/settings.model.js';
@@ -22,8 +23,17 @@ import { SettlementModel } from '../src/models/settlement.model.js';
 import { TermsModel } from '../src/models/terms.model.js';
 import { UserModel } from '../src/models/user.model.js';
 import { WhatsAppLogModel } from '../src/models/whatsapp-log.model.js';
-import { encryptSensitive, maskAadhaar, maskPan } from '../src/utils/crypto.util.js';
-import { calculateTripEndCharges, calculateTripPricing } from '../src/utils/fare.util.js';
+import {
+  encryptSensitive,
+  maskAadhaar,
+  maskBankAccount,
+  maskPan,
+} from '../src/utils/crypto.util.js';
+import {
+  calculateTripEndCharges,
+  calculateTripPricing,
+  estimateRoadDistanceKm,
+} from '../src/utils/fare.util.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const UPLOADS_DIR = path.resolve(__dirname, '../storage/uploads');
@@ -102,6 +112,7 @@ async function seed() {
     SavedPlaceModel.deleteMany({}),
     BookingModel.deleteMany({}),
     PaymentModel.deleteMany({}),
+    PayoutRequestModel.deleteMany({}),
     LedgerEntryModel.deleteMany({}),
     SettlementModel.deleteMany({}),
     NotificationModel.deleteMany({}),
@@ -121,6 +132,7 @@ async function seed() {
     hourlyRatePaise: 25000, // ₹250/hr
     minimumHours: 2,
     extraHourRatePaise: 30000, // ₹300/hr overtime
+    perKmRatePaise: 1200, // ₹12/km platform base rate
     advancePercent: 20,
     driverResponseMinutes: 10,
     freeCancelHoursBeforePickup: 2,
@@ -198,6 +210,8 @@ async function seed() {
     userId: string;
     singleTripChargePaise: number;
     roundTripChargePaise: number;
+    perKmRatePaise: number;
+    hourlyRatePaise: number;
     upiId: string;
     name: string;
   }> = [];
@@ -208,6 +222,8 @@ async function seed() {
     const status = driverStatuses[i]!;
     const singleTripChargePaise = (500 + (i % 4) * 100) * 100; // ₹500 - ₹800
     const roundTripChargePaise = (900 + (i % 4) * 150) * 100; // ₹900 - ₹1350
+    const perKmRatePaise = (12 + (i % 4) * 2) * 100; // ₹12 - ₹18/km
+    const hourlyRatePaise = (250 + (i % 3) * 50) * 100; // ₹250 - ₹350/hr
     const upiId = `driver${idx}@okaxis`;
 
     const user = await UserModel.create({
@@ -250,8 +266,17 @@ async function seed() {
         coordinates: [spot.lng, spot.lat],
       },
       upiId,
+      bankDetails: {
+        accountHolderName: driverNames[i]!,
+        bankName: idx % 2 === 0 ? 'HDFC Bank' : 'State Bank of India',
+        ifscCode: idx % 2 === 0 ? 'HDFC0000101' : 'SBIN0000142',
+        accountNumberEncrypted: encryptSensitive(`3000100020${String(idx).padStart(2, '0')}`),
+        accountNumberMasked: maskBankAccount(`3000100020${String(idx).padStart(2, '0')}`),
+      },
       singleTripChargePaise,
       roundTripChargePaise,
+      perKmRatePaise,
+      hourlyRatePaise,
       registrationStep: 6,
       status,
       rejectionReason: status === 'rejected' ? 'Blurred driving licence scan' : undefined,
@@ -271,6 +296,8 @@ async function seed() {
       userId: String(user._id),
       singleTripChargePaise,
       roundTripChargePaise,
+      perKmRatePaise,
+      hourlyRatePaise,
       upiId,
       name: driverNames[i]!,
     });
@@ -409,13 +436,17 @@ async function seed() {
         : new Date(Date.now() + (i - 12) * 3 * 60 * 60 * 1000);
 
     const expectedHours = tripType === 'hourly' ? 2 + (i % 4) : tripType === 'round' ? 4 : 2;
+    const routeDistanceKm = estimateRoadDistanceKm(pickupSpot, dropSpot);
     const pricing = calculateTripPricing({
       tripType,
       singleTripChargePaise: drv.singleTripChargePaise,
       roundTripChargePaise: drv.roundTripChargePaise,
       hourlyRatePaise: settings.hourlyRatePaise,
+      driverHourlyRatePaise: drv.hourlyRatePaise,
       minimumHours: settings.minimumHours,
       hours: expectedHours,
+      distanceKm: routeDistanceKm,
+      perKmRatePaise: drv.perKmRatePaise,
       markupType: settings.markupType,
       markupValue: settings.markupValue,
       advancePercent: settings.advancePercent,
@@ -451,6 +482,8 @@ async function seed() {
       actualStartTime: ['STARTED', 'ENDED', 'PAID', 'SETTLED'].includes(status) ? startTime : undefined,
       actualEndTime: ['ENDED', 'PAID', 'SETTLED'].includes(status) ? expectedEndTime : undefined,
       bookedHours: pricing.billedHours,
+      distanceKm: routeDistanceKm,
+      perKmRatePaise: pricing.perKmRatePaise,
       driverChargePaise: pricing.driverChargePaise,
       markupPaise: pricing.markupPaise,
       totalPaise: pricing.totalPaise,

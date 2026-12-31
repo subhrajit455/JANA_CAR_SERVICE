@@ -19,7 +19,6 @@ import {
   PriceBreakdown,
   Skeleton,
 } from '@/components/ui/Primitives';
-import { useToast } from '@/context/ToastContext';
 import { api, extractApiError, getPrivateUploadUrl } from '@/services/api';
 import type { Car, NearbyDriver, TripType } from '@/types/api.types';
 import type { RideBookingDraft } from '@/types/map.types';
@@ -72,7 +71,6 @@ export function CustomerDriverDetailPage() {
   const { driverId } = useParams<{ driverId: string }>();
   const navigate = useNavigate();
   const location = useLocation();
-  const { showToast } = useToast();
   const navState = (location.state as DriverDetailLocationState | null) ?? null;
   const fallbackDraft = loadRideDraft();
 
@@ -158,8 +156,12 @@ export function CustomerDriverDetailPage() {
       return res.data.data;
     },
     onSuccess: (created) => {
-      showToast('Booking created. Complete advance payment to confirm.', 'success');
-      navigate(`/customer/bookings/${created._id}`);
+      navigate(`/customer/bookings/${created._id}`, {
+        state: {
+          returnTo: `/customer/drivers/${driverId}`,
+          returnState: navState,
+        },
+      });
     },
     onError: (err) => setBookingError(extractApiError(err)),
   });
@@ -327,7 +329,7 @@ export function CustomerDriverDetailPage() {
                   >
                     {createBookingMutation.isPending
                       ? 'Creating Booking...'
-                      : 'Book This Driver & Pay Advance'}
+                      : 'Confirm & Book'}
                   </Button>
                 )}
               </Card>

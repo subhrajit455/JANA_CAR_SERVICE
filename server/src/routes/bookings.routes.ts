@@ -100,6 +100,13 @@ router.post(
 );
 
 router.post(
+  '/:bookingId/cancel-request',
+  requireRole('customer'),
+  validateBody(cancelBookingSchema),
+  asyncHandler(bookingController.requestCancellation),
+);
+
+router.post(
   '/:bookingId/review',
   requireRole('customer'),
   validateBody(createReviewSchema),

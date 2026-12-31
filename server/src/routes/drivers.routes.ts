@@ -5,7 +5,10 @@ import { uploadMiddleware } from '../middlewares/upload.middleware.js';
 import { validateBody } from '../middlewares/validate.middleware.js';
 import { asyncHandler } from '../utils/async-handler.util.js';
 import {
+  createPayoutRequestSchema,
+  pingDriverLocationSchema,
   updateDriverAvailabilitySchema,
+  updateDriverBankSchema,
   updateDriverPricingSchema,
   updateDriverProfileSchema,
 } from '../validators/driver.validator.js';
@@ -34,12 +37,30 @@ router.patch(
 );
 
 router.patch(
+  '/bank-details',
+  validateBody(updateDriverBankSchema),
+  asyncHandler(driverController.updateBankDetails),
+);
+
+router.patch(
   '/availability',
   validateBody(updateDriverAvailabilitySchema),
   asyncHandler(driverController.updateAvailability),
 );
 
+router.patch(
+  '/location',
+  validateBody(pingDriverLocationSchema),
+  asyncHandler(driverController.pingLocation),
+);
+
 router.get('/ledger', asyncHandler(driverController.getLedger));
 router.get('/ledger/export', asyncHandler(driverController.exportLedgerCsv));
+router.get('/payout-requests', asyncHandler(driverController.listPayoutRequests));
+router.post(
+  '/payout-requests',
+  validateBody(createPayoutRequestSchema),
+  asyncHandler(driverController.createPayoutRequest),
+);
 
 export default router;

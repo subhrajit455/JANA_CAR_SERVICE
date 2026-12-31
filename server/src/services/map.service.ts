@@ -1268,3 +1268,39 @@ export async function calculateDrivingRoute(
 
   return null;
 }
+
+export async function resolveRouteDistanceKm(
+  pickup: { lat: number; lng: number },
+  destination: { lat: number; lng: number },
+): Promise<number> {
+  const straightApprox = (() => {
+    const toRad = (deg: number) => (deg * Math.PI) / 180;
+    const dLat = toRad(destination.lat - pickup.lat);
+    const dLng = toRad(destination.lng - pickup.lng);
+    const a =
+      Math.sin(dLat / 2) ** 2 +
+      Math.cos(toRad(pickup.lat)) *
+        Math.cos(toRad(destination.lat)) *
+        Math.sin(dLng / 2) ** 2;
+    const straight = 6371 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+    return straight <= 0.05 ? 0 : Number((straight * 1.25).toFixed(1));
+  })();
+
+  if (process.env.NODE_ENV === 'test') {
+    return straightApprox;
+  }
+
+  try {
+    const route = await Promise.race([
+      calculateDrivingRoute(pickup, destination),
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), 2500)),
+    ]);
+    if (route && Number.isFinite(route.distanceKm)) {
+      return route.distanceKm;
+    }
+  } catch {
+    // Fallback cleanly to road-adjusted straight-line estimate
+  }
+
+  return straightApprox;
+}

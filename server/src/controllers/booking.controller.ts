@@ -121,6 +121,16 @@ export async function cancelBooking(req: Request, res: Response): Promise<Respon
   return sendSuccess(res, booking);
 }
 
+export async function requestCancellation(req: Request, res: Response): Promise<Response> {
+  const { reason } = req.body as { reason: string };
+  const result = await bookingService.requestBookingCancellation({
+    bookingId: String(req.params.bookingId),
+    customerId: req.user!.userId,
+    reason,
+  });
+  return sendSuccess(res, result);
+}
+
 export async function submitReview(req: Request, res: Response): Promise<Response> {
   const { rating, comment } = req.body as { rating: number; comment?: string };
   const review = await bookingService.submitReview(

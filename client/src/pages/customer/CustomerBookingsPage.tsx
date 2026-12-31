@@ -20,7 +20,7 @@ import { formatDateTime, formatInr } from '@/utils/format';
 
 type BookingFilter = 'all' | 'active' | 'completed';
 
-const ACTIVE_STATUSES = ['PENDING_PAYMENT', 'CONFIRMED', 'ACCEPTED', 'STARTED', 'ENDED'];
+const ACTIVE_STATUSES = ['CONFIRMED', 'ACCEPTED', 'STARTED', 'ENDED'];
 
 export function CustomerBookingsPage() {
   const [filter, setFilter] = useState<BookingFilter>('all');

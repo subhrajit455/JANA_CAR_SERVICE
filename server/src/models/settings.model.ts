@@ -8,6 +8,7 @@ export interface ISettings extends Document {
   hourlyRatePaise: number;
   minimumHours: number;
   extraHourRatePaise: number;
+  perKmRatePaise: number;
   advancePercent: number; // 10 to 20
   driverResponseMinutes: number;
   freeCancelHoursBeforePickup: number;
@@ -26,6 +27,7 @@ const settingsSchema = new Schema<ISettings>(
     hourlyRatePaise: { type: Number, required: true, default: 25000, min: 1000 }, // ₹250/hr
     minimumHours: { type: Number, required: true, default: 2, min: 1, max: 24 },
     extraHourRatePaise: { type: Number, required: true, default: 30000, min: 0 }, // ₹300/hr overtime
+    perKmRatePaise: { type: Number, required: true, default: 0, min: 0 },
     advancePercent: { type: Number, required: true, default: 20, min: 10, max: 20 },
     driverResponseMinutes: { type: Number, required: true, default: 10, min: 1, max: 60 },
     freeCancelHoursBeforePickup: { type: Number, required: true, default: 2, min: 0, max: 48 },

@@ -6,7 +6,7 @@ export interface IWhatsAppLog extends Document {
   phone: string;
   templateName: string;
   message: string;
-  provider: 'mock' | 'meta';
+  provider: 'mock' | 'meta' | 'fast2sms';
   status: WhatsAppStatus;
   providerResponse?: string;
   errorMessage?: string;
@@ -20,7 +20,7 @@ const whatsappLogSchema = new Schema<IWhatsAppLog>(
     phone: { type: String, required: true, trim: true },
     templateName: { type: String, required: true, trim: true },
     message: { type: String, required: true },
-    provider: { type: String, enum: ['mock', 'meta'], required: true },
+    provider: { type: String, enum: ['mock', 'meta', 'fast2sms'], required: true },
     status: { type: String, enum: WHATSAPP_STATUSES, required: true },
     providerResponse: { type: String },
     errorMessage: { type: String },

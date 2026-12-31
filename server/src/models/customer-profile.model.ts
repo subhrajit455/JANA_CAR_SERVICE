@@ -3,6 +3,7 @@ import type { GeoPoint } from '../types/common.types.js';
 
 export interface ICustomerProfile extends Document {
   userId: Types.ObjectId;
+  photoPath?: string;
   defaultAddress?: string;
   defaultLocation?: GeoPoint;
   createdAt: Date;
@@ -12,6 +13,7 @@ export interface ICustomerProfile extends Document {
 const customerProfileSchema = new Schema<ICustomerProfile>(
   {
     userId: { type: Schema.Types.ObjectId, ref: 'User', required: true, unique: true },
+    photoPath: { type: String, trim: true },
     defaultAddress: { type: String, trim: true },
     defaultLocation: {
       type: new Schema(

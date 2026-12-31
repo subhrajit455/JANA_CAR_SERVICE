@@ -41,3 +41,9 @@ export function maskPan(panPlain: string): string {
   if (clean.length < 4) return 'XXXX';
   return `${'X'.repeat(Math.max(clean.length - 4, 4))}${clean.slice(-4)}`;
 }
+
+export function maskBankAccount(accountPlain: string): string {
+  const digits = accountPlain.replace(/\s+/g, '');
+  if (digits.length < 4) return 'XXXX';
+  return `${'X'.repeat(Math.max(digits.length - 4, 4))}${digits.slice(-4)}`;
+}

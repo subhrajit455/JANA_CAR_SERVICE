@@ -32,10 +32,12 @@ export const savedPlaceSchema = z.object({
 export const searchDriversQuerySchema = z.object({
   lat: z.coerce.number().min(-90).max(90),
   lng: z.coerce.number().min(-180).max(180),
+  dropLat: z.coerce.number().min(-90).max(90).optional(),
+  dropLng: z.coerce.number().min(-180).max(180).optional(),
   tripType: z.enum(TRIP_TYPES).default('hourly'),
   startTime: z.string().min(1),
   expectedHours: z.coerce.number().min(0.5).max(72).default(2),
-  sortBy: z.enum(['nearest', 'cheapest', 'best_match']).default('best_match'),
+  sortBy: z.enum(['nearest', 'cheapest', 'best_match']).default('nearest'),
   maxTotalRupees: z.coerce.number().positive().optional(),
   maxDistanceKm: z.coerce.number().positive().optional(),
   minRating: z.coerce.number().min(0).max(5).optional(),

@@ -4,6 +4,7 @@ import type { Request, Response } from 'express';
 import { UPLOADS_DIR } from '../middlewares/upload.middleware.js';
 import { BookingModel } from '../models/booking.model.js';
 import { CarModel } from '../models/car.model.js';
+import { CustomerProfileModel } from '../models/customer-profile.model.js';
 import { DriverProfileModel } from '../models/driver-profile.model.js';
 import { AppError } from '../utils/response.util.js';
 
@@ -50,11 +51,17 @@ export async function servePrivateUpload(req: Request, res: Response): Promise<v
   }
 
   if (req.user!.role === 'customer') {
-    const ownCar = await CarModel.exists({
-      customerId: req.user!.userId,
-      $or: [{ photoPath: filename }, { photoPaths: filename }],
-    });
-    if (ownCar) {
+    const [ownCar, ownProfilePhoto] = await Promise.all([
+      CarModel.exists({
+        customerId: req.user!.userId,
+        $or: [{ photoPath: filename }, { photoPaths: filename }],
+      }),
+      CustomerProfileModel.exists({
+        userId: req.user!.userId,
+        photoPath: filename,
+      }),
+    ]);
+    if (ownCar || ownProfilePhoto) {
       if (!fs.existsSync(filePath)) throw new AppError('File not found', 404, 'FILE_NOT_FOUND');
       res.sendFile(filePath);
       return;

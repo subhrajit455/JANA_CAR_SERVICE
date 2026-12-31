@@ -54,8 +54,16 @@ export interface DriverProfile {
     coordinates: [number, number];
   };
   upiId: string;
+  bankDetails?: {
+    accountHolderName: string;
+    bankName: string;
+    ifscCode: string;
+    accountNumberMasked: string;
+  };
   singleTripChargePaise: number;
   roundTripChargePaise: number;
+  perKmRatePaise?: number;
+  hourlyRatePaise?: number;
   registrationStep?: number;
   status: DriverStatus;
   rejectionReason?: string;
@@ -93,12 +101,17 @@ export interface NearbyDriver {
   distanceKm: number;
   tripType: TripType;
   billedHours: number;
+  routeDistanceKm?: number;
+  billableKm?: number;
   totalPaise: number;
   advancePaise: number;
   balancePaise: number;
   licenceVerified: boolean;
   area: string;
   city: string;
+  approxLocation?: { lat: number; lng: number };
+  expandedSearch?: boolean;
+  appliedRadiusKm?: number;
 }
 
 export interface Payment {
@@ -166,6 +179,8 @@ export interface Booking {
   actualStartTime?: string;
   actualEndTime?: string;
   bookedHours: number;
+  distanceKm?: number;
+  perKmRatePaise?: number;
   driverChargePaise: number;
   markupPaise?: number;
   totalPaise: number;
@@ -194,15 +209,28 @@ export interface Booking {
 export interface LedgerEntry {
   _id: string;
   driverId: string;
-  bookingId?: { _id: string; bookingCode: string; tripType?: string; status?: string } | string;
+  bookingId?:
+    | { _id: string; bookingCode: string; tripType?: string; status?: string; distanceKm?: number }
+    | string;
   advancePaise: number;
-  markupPaise: number;
+  markupPaise?: number;
   driverChargePaise: number;
   extraChargePaise: number;
   amountDuePaise: number;
   settled: boolean;
   settlementId?: string;
   description: string;
+  createdAt: string;
+}
+
+export interface PayoutRequest {
+  _id: string;
+  driverId: string;
+  amountPaise: number;
+  method: 'upi' | 'bank';
+  destinationLabel: string;
+  note?: string;
+  status: 'pending' | 'processed' | 'cancelled';
   createdAt: string;
 }
 
@@ -254,6 +282,7 @@ export interface PlatformSettings {
   hourlyRatePaise: number;
   minimumHours: number;
   extraHourRatePaise: number;
+  perKmRatePaise?: number;
   advancePercent: number;
   driverResponseMinutes: number;
   freeCancelHoursBeforePickup: number;
