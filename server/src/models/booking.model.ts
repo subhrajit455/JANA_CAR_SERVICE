@@ -25,6 +25,8 @@ export interface IBooking extends Document {
   actualStartTime?: Date;
   actualEndTime?: Date;
   bookedHours: number;
+  distanceKm: number;
+  perKmRatePaise: number;
   driverChargePaise: number;
   markupPaise: number;
   totalPaise: number;
@@ -78,6 +80,8 @@ const bookingSchema = new Schema<IBooking>(
     actualStartTime: { type: Date },
     actualEndTime: { type: Date },
     bookedHours: { type: Number, required: true, min: 1 },
+    distanceKm: { type: Number, required: true, min: 0, default: 0 },
+    perKmRatePaise: { type: Number, required: true, min: 0, default: 0 },
     driverChargePaise: { type: Number, required: true, min: 0 },
     markupPaise: { type: Number, required: true, min: 0 },
     totalPaise: { type: Number, required: true, min: 0 },

@@ -66,7 +66,7 @@ function DesktopSearchDriversPage() {
   const [selectedCarId, setSelectedCarId] = useState('');
 
   // Filters
-  const [sortBy, setSortBy] = useState<'best_match' | 'nearest' | 'cheapest'>('best_match');
+  const [sortBy, setSortBy] = useState<'best_match' | 'nearest' | 'cheapest'>('nearest');
   const [maxTotalRupees, setMaxTotalRupees] = useState('');
   const [maxDistanceKm, setMaxDistanceKm] = useState('');
   const [minRating, setMinRating] = useState('');
@@ -108,6 +108,8 @@ function DesktopSearchDriversPage() {
       'search-drivers',
       pickupCoords.lat,
       pickupCoords.lng,
+      dropCoords.lat,
+      dropCoords.lng,
       tripType,
       startIso,
       expectedHours,
@@ -123,6 +125,8 @@ function DesktopSearchDriversPage() {
           params: {
             lat: pickupCoords.lat,
             lng: pickupCoords.lng,
+            dropLat: dropCoords.lat,
+            dropLng: dropCoords.lng,
             tripType,
             startTime: startIso,
             expectedHours: tripType === 'hourly' ? expectedHours : 2,
@@ -166,8 +170,11 @@ function DesktopSearchDriversPage() {
     },
     onSuccess: (created) => {
       setReviewDriver(null);
-      showToast('Booking created. Complete advance payment to confirm.', 'success');
-      navigate(`/customer/bookings/${created._id}`);
+      navigate(`/customer/bookings/${created._id}`, {
+        state: {
+          returnTo: '/customer/search',
+        },
+      });
     },
     onError: (err) => setBookingError(extractApiError(err)),
   });

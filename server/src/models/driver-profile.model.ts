@@ -24,6 +24,14 @@ export interface IDriverDocuments {
   licenceDocPath: string;
 }
 
+export interface IDriverBankDetails {
+  accountHolderName: string;
+  bankName: string;
+  ifscCode: string;
+  accountNumberEncrypted: string;
+  accountNumberMasked: string;
+}
+
 export interface IDocumentVerificationEntry {
   status: DocumentVerificationStatus;
   rejectionReason?: string;
@@ -50,8 +58,11 @@ export interface IDriverProfile extends Document {
   address: IDriverAddress;
   location: GeoPoint;
   upiId: string;
+  bankDetails?: IDriverBankDetails;
   singleTripChargePaise: number;
   roundTripChargePaise: number;
+  perKmRatePaise: number;
+  hourlyRatePaise?: number;
   registrationStep: number;
   status: DriverStatus;
   rejectionReason?: string;
@@ -108,8 +119,17 @@ const driverProfileSchema = new Schema<IDriverProfile>(
       coordinates: { type: [Number], required: true },
     },
     upiId: { type: String, required: true, trim: true },
+    bankDetails: {
+      accountHolderName: { type: String, trim: true },
+      bankName: { type: String, trim: true },
+      ifscCode: { type: String, trim: true, uppercase: true },
+      accountNumberEncrypted: { type: String, select: false },
+      accountNumberMasked: { type: String, trim: true },
+    },
     singleTripChargePaise: { type: Number, required: true, min: 0, default: 50000 },
     roundTripChargePaise: { type: Number, required: true, min: 0, default: 90000 },
+    perKmRatePaise: { type: Number, required: true, min: 0, default: 0 },
+    hourlyRatePaise: { type: Number, min: 0 },
     registrationStep: { type: Number, default: 6, min: 1, max: 6 },
     status: { type: String, enum: DRIVER_STATUSES, default: 'pending', index: true },
     rejectionReason: { type: String, trim: true },

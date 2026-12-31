@@ -1,6 +1,7 @@
 import L from 'leaflet';
 import { useEffect, useRef, useState } from 'react';
 import type { LiveUserPosition } from '@/hooks/useLiveUserLocation';
+import type { NearbyDriver } from '@/types/api.types';
 import type { MapCoordinates } from '@/types/map.types';
 import {
   createStaticPinIcon,
@@ -11,21 +12,41 @@ import {
 
 const DEFAULT_CENTER: MapCoordinates = { lat: 22.5726, lng: 88.3639 };
 
+function createNearbyDriverIcon() {
+  return L.divIcon({
+    className: '',
+    html: `<div style="width:28px;height:28px;border-radius:9999px;background:#14213D;border:2px solid #F4B400;color:#F4B400;display:flex;align-items:center;justify-content:center;box-shadow:0 2px 8px rgba(20,33,61,0.38);">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+        <circle cx="12" cy="12" r="9"/>
+        <circle cx="12" cy="12" r="2.2"/>
+        <path d="M12 14.2V21"/>
+        <path d="M3.5 9.5 9.8 11.5"/>
+        <path d="M20.5 9.5 14.2 11.5"/>
+      </svg>
+    </div>`,
+    iconSize: [28, 28],
+    iconAnchor: [14, 14],
+  });
+}
+
 export function DiscoveryMapCanvas({
   pickupCoordinates,
   destinationCoordinates,
   userLocation,
+  nearbyDrivers = [],
   recenterSignal,
 }: {
   pickupCoordinates: MapCoordinates | null;
   destinationCoordinates?: MapCoordinates | null;
   userLocation?: LiveUserPosition | null;
+  nearbyDrivers?: NearbyDriver[];
   recenterSignal?: number;
 }) {
   const containerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<L.Map | null>(null);
   const pickupMarkerRef = useRef<L.Marker | null>(null);
   const dropMarkerRef = useRef<L.Marker | null>(null);
+  const driversLayerRef = useRef<L.LayerGroup | null>(null);
   const userLayerRefs = useRef<UserLocationLayerRefs>({ marker: null, accuracyCircle: null });
   const [tilesLoading, setTilesLoading] = useState(true);
   const [tileError, setTileError] = useState(false);
@@ -79,6 +100,7 @@ export function DiscoveryMapCanvas({
       resizeObserver.disconnect();
       pickupMarkerRef.current = null;
       dropMarkerRef.current = null;
+      driversLayerRef.current = null;
       userLayerRefs.current = { marker: null, accuracyCircle: null };
       try {
         map.stop();
@@ -145,6 +167,34 @@ export function DiscoveryMapCanvas({
     if (!isMapReady(map)) return;
     syncUserLocationLayer(map, userLocation, userLayerRefs.current);
   }, [userLocation]);
+
+  // Nearby verified online drivers around pickup
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!isMapReady(map)) return;
+
+    if (!driversLayerRef.current) {
+      driversLayerRef.current = L.layerGroup().addTo(map);
+    }
+    const layer = driversLayerRef.current;
+    layer.clearLayers();
+
+    const driverIcon = createNearbyDriverIcon();
+    for (const drv of nearbyDrivers) {
+      if (!drv.approxLocation) continue;
+      const marker = L.marker([drv.approxLocation.lat, drv.approxLocation.lng], {
+        icon: driverIcon,
+        zIndexOffset: 300,
+      });
+      const tooltipEl = document.createElement('span');
+      const firstName = drv.name.split(' ')[0] || 'Driver';
+      const ratingLabel =
+        drv.ratingCount > 0 ? ` · ★${drv.ratingAvg.toFixed(1)}` : ' · Verified';
+      tooltipEl.textContent = `${firstName}${ratingLabel} (${drv.distanceKm} km)`;
+      marker.bindTooltip(tooltipEl, { direction: 'top', offset: [0, -14] });
+      marker.addTo(layer);
+    }
+  }, [nearbyDrivers]);
 
   // Explicit recenter button press
   useEffect(() => {

@@ -20,6 +20,7 @@ router.use(authenticate, requireRole('customer'));
 router.get('/profile', asyncHandler(customerController.getProfile));
 router.patch(
   '/profile',
+  uploadMiddleware.single('photo'),
   validateBody(updateCustomerProfileSchema),
   asyncHandler(customerController.updateProfile),
 );

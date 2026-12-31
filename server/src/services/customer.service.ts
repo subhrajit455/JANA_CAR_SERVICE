@@ -8,6 +8,7 @@ import { SavedPlaceModel } from '../models/saved-place.model.js';
 import { UserModel } from '../models/user.model.js';
 import { calculateTripPricing } from '../utils/fare.util.js';
 import { AppError } from '../utils/response.util.js';
+import { resolveRouteDistanceKm } from './map.service.js';
 import { getPlatformSettings } from './settings.service.js';
 
 export async function getCustomerOwnProfile(userId: string) {
@@ -29,6 +30,7 @@ export async function updateCustomerProfile(
     defaultAddress?: string;
     lat?: number;
     lng?: number;
+    photoPath?: string;
   },
 ) {
   const user = await UserModel.findById(userId);
@@ -43,6 +45,7 @@ export async function updateCustomerProfile(
   await user.save();
 
   const profileUpdate: Record<string, unknown> = {};
+  if (input.photoPath !== undefined) profileUpdate.photoPath = input.photoPath;
   if (input.defaultAddress !== undefined) profileUpdate.defaultAddress = input.defaultAddress;
   if (input.lat !== undefined && input.lng !== undefined) {
     profileUpdate.defaultLocation = { type: 'Point', coordinates: [input.lng, input.lat] };
@@ -189,57 +192,43 @@ export interface NearbyDriverResult {
   distanceKm: number;
   tripType: TripType;
   billedHours: number;
+  routeDistanceKm: number;
+  billableKm: number;
   totalPaise: number;
   advancePaise: number;
   balancePaise: number;
   licenceVerified: boolean;
   area: string;
   city: string;
+  approxLocation?: { lat: number; lng: number };
+  expandedSearch?: boolean;
+  appliedRadiusKm?: number;
 }
 
-export async function searchNearbyDrivers(params: {
-  lat: number;
-  lng: number;
-  tripType: TripType;
-  startTime: string;
-  expectedHours: number;
-  sortBy: 'nearest' | 'cheapest' | 'best_match';
-  maxTotalRupees?: number;
-  maxDistanceKm?: number;
-  minRating?: number;
-}): Promise<NearbyDriverResult[]> {
-  const settings = await getPlatformSettings();
-  const radiusKm = params.maxDistanceKm
-    ? Math.min(params.maxDistanceKm, settings.searchRadiusKm)
-    : settings.searchRadiusKm;
-  const maxDistanceMeters = radiusKm * 1000;
+interface NearbyAggRow {
+  userId: unknown;
+  photoPath: string;
+  singleTripChargePaise: number;
+  roundTripChargePaise: number;
+  perKmRatePaise?: number;
+  hourlyRatePaise?: number;
+  ratingAvg: number;
+  ratingCount: number;
+  distanceMeters: number;
+  address: { area: string; city: string };
+  location?: { type: string; coordinates: [number, number] };
+  user: { _id: unknown; name: string; isBlocked: boolean };
+}
 
-  const requestedStart = new Date(params.startTime);
-  if (Number.isNaN(requestedStart.getTime())) {
-    throw new AppError('Invalid startTime', 400, 'INVALID_DATE');
-  }
-
-  const windowHours =
-    params.tripType === 'single' ? 2 : params.tripType === 'round' ? 4 : params.expectedHours;
-  const requestedEnd = new Date(requestedStart.getTime() + windowHours * 60 * 60 * 1000);
-  const bufferMs = BOOKING_BUFFER_MINUTES * 60 * 1000;
-  const windowStartWithBuffer = new Date(requestedStart.getTime() - bufferMs);
-  const windowEndWithBuffer = new Date(requestedEnd.getTime() + bufferMs);
-
-  const nearby = await DriverProfileModel.aggregate<{
-    userId: unknown;
-    photoPath: string;
-    singleTripChargePaise: number;
-    roundTripChargePaise: number;
-    ratingAvg: number;
-    ratingCount: number;
-    distanceMeters: number;
-    address: { area: string; city: string };
-    user: { _id: unknown; name: string; isBlocked: boolean };
-  }>([
+async function aggregateNearbyDrivers(
+  lat: number,
+  lng: number,
+  maxDistanceMeters: number,
+): Promise<NearbyAggRow[]> {
+  return DriverProfileModel.aggregate<NearbyAggRow>([
     {
       $geoNear: {
-        near: { type: 'Point', coordinates: [params.lng, params.lat] },
+        near: { type: 'Point', coordinates: [lng, lat] },
         distanceField: 'distanceMeters',
         maxDistance: maxDistanceMeters,
         spherical: true,
@@ -266,64 +255,178 @@ export async function searchNearbyDrivers(params: {
         photoPath: 1,
         singleTripChargePaise: 1,
         roundTripChargePaise: 1,
+        perKmRatePaise: 1,
+        hourlyRatePaise: 1,
         ratingAvg: 1,
         ratingCount: 1,
         distanceMeters: 1,
         'address.area': 1,
         'address.city': 1,
+        'location.coordinates': 1,
         'user._id': 1,
         'user.name': 1,
         'user.isBlocked': 1,
       },
     },
   ]);
+}
+
+export async function searchNearbyDrivers(params: {
+  lat: number;
+  lng: number;
+  dropLat?: number;
+  dropLng?: number;
+  tripType: TripType;
+  startTime: string;
+  expectedHours: number;
+  sortBy: 'nearest' | 'cheapest' | 'best_match';
+  maxTotalRupees?: number;
+  maxDistanceKm?: number;
+  minRating?: number;
+}): Promise<NearbyDriverResult[]> {
+  const settings = await getPlatformSettings();
+  const baseRadiusKm = params.maxDistanceKm
+    ? Math.min(params.maxDistanceKm, settings.searchRadiusKm)
+    : settings.searchRadiusKm;
+
+  const requestedStart = new Date(params.startTime);
+  if (Number.isNaN(requestedStart.getTime())) {
+    throw new AppError('Invalid startTime', 400, 'INVALID_DATE');
+  }
+
+  const windowHours =
+    params.tripType === 'single' ? 2 : params.tripType === 'round' ? 4 : params.expectedHours;
+  const requestedEnd = new Date(requestedStart.getTime() + windowHours * 60 * 60 * 1000);
+  const bufferMs = BOOKING_BUFFER_MINUTES * 60 * 1000;
+  const windowStartWithBuffer = new Date(requestedStart.getTime() - bufferMs);
+  const windowEndWithBuffer = new Date(requestedEnd.getTime() + bufferMs);
+
+  let appliedRadiusKm = baseRadiusKm;
+  let expandedSearch = false;
+  let nearby = await aggregateNearbyDrivers(params.lat, params.lng, baseRadiusKm * 1000);
+
+  if (nearby.length === 0 && params.maxDistanceKm === undefined) {
+    const fallbackRadiusKm = Math.max(baseRadiusKm * 3, 50);
+    nearby = await aggregateNearbyDrivers(params.lat, params.lng, fallbackRadiusKm * 1000);
+    if (nearby.length > 0) {
+      expandedSearch = true;
+      appliedRadiusKm = fallbackRadiusKm;
+    }
+  }
 
   if (nearby.length === 0) return [];
 
   const driverIds = nearby.map((d) => d.userId);
-  const overlapping = await BookingModel.find({
+  const busyBookings = await BookingModel.find({
     driverId: { $in: driverIds },
-    status: { $in: ['CONFIRMED', 'ACCEPTED', 'STARTED', 'ENDED'] },
-    startTime: { $lt: windowEndWithBuffer },
-    expectedEndTime: { $gt: windowStartWithBuffer },
+    $or: [
+      { status: { $in: ['STARTED', 'ENDED'] } },
+      {
+        status: { $in: ['CONFIRMED', 'ACCEPTED', 'STARTED', 'ENDED'] },
+        startTime: { $lt: windowEndWithBuffer },
+        expectedEndTime: { $gt: windowStartWithBuffer },
+      },
+    ],
   })
     .select('driverId')
     .lean();
 
-  const busyDriverIds = new Set(overlapping.map((b) => String(b.driverId)));
+  const busyDriverIds = new Set(busyBookings.map((b) => String(b.driverId)));
+  let freeDrivers = nearby.filter((d) => !busyDriverIds.has(String(d.userId)));
 
-  let available: NearbyDriverResult[] = nearby
-    .filter((d) => !busyDriverIds.has(String(d.userId)))
-    .map((d) => {
-      const pricing = calculateTripPricing({
-        tripType: params.tripType,
-        singleTripChargePaise: d.singleTripChargePaise,
-        roundTripChargePaise: d.roundTripChargePaise,
-        hourlyRatePaise: settings.hourlyRatePaise,
-        minimumHours: settings.minimumHours,
-        hours: params.expectedHours,
-        markupType: settings.markupType,
-        markupValue: settings.markupValue,
-        advancePercent: settings.advancePercent,
-      });
+  // If all drivers inside the primary radius are currently busy, expand radius as fallback
+  if (freeDrivers.length === 0 && !expandedSearch && params.maxDistanceKm === undefined) {
+    const fallbackRadiusKm = Math.max(baseRadiusKm * 3, 50);
+    const expandedNearby = await aggregateNearbyDrivers(
+      params.lat,
+      params.lng,
+      fallbackRadiusKm * 1000,
+    );
+    if (expandedNearby.length > nearby.length) {
+      const expIds = expandedNearby.map((d) => d.userId);
+      const expBusy = await BookingModel.find({
+        driverId: { $in: expIds },
+        $or: [
+          { status: { $in: ['STARTED', 'ENDED'] } },
+          {
+            status: { $in: ['CONFIRMED', 'ACCEPTED', 'STARTED', 'ENDED'] },
+            startTime: { $lt: windowEndWithBuffer },
+            expectedEndTime: { $gt: windowStartWithBuffer },
+          },
+        ],
+      })
+        .select('driverId')
+        .lean();
+      const expBusyIds = new Set(expBusy.map((b) => String(b.driverId)));
+      freeDrivers = expandedNearby.filter((d) => !expBusyIds.has(String(d.userId)));
+      if (freeDrivers.length > 0) {
+        expandedSearch = true;
+        appliedRadiusKm = fallbackRadiusKm;
+      }
+    }
+  }
 
-      return {
-        driverId: String(d.userId),
-        name: d.user.name,
-        photoPath: d.photoPath,
-        ratingAvg: d.ratingAvg,
-        ratingCount: d.ratingCount,
-        distanceKm: Number((d.distanceMeters / 1000).toFixed(2)),
-        tripType: params.tripType,
-        billedHours: pricing.billedHours,
-        totalPaise: pricing.totalPaise,
-        advancePaise: pricing.advancePaise,
-        balancePaise: pricing.balancePaise,
-        licenceVerified: true,
-        area: d.address.area,
-        city: d.address.city,
-      };
+  if (freeDrivers.length === 0) return [];
+
+  const routeDistanceKm =
+    params.dropLat !== undefined && params.dropLng !== undefined
+      ? await resolveRouteDistanceKm(
+          { lat: params.lat, lng: params.lng },
+          { lat: params.dropLat, lng: params.dropLng },
+        )
+      : 0;
+
+  let available: NearbyDriverResult[] = freeDrivers.map((d) => {
+    const effectivePerKmPaise =
+      d.perKmRatePaise && d.perKmRatePaise > 0
+        ? Math.max(d.perKmRatePaise, settings.perKmRatePaise)
+        : settings.perKmRatePaise;
+
+    const pricing = calculateTripPricing({
+      tripType: params.tripType,
+      singleTripChargePaise: d.singleTripChargePaise,
+      roundTripChargePaise: d.roundTripChargePaise,
+      hourlyRatePaise: settings.hourlyRatePaise,
+      driverHourlyRatePaise: d.hourlyRatePaise,
+      minimumHours: settings.minimumHours,
+      hours: params.expectedHours,
+      distanceKm: routeDistanceKm,
+      perKmRatePaise: effectivePerKmPaise,
+      markupType: settings.markupType,
+      markupValue: settings.markupValue,
+      advancePercent: settings.advancePercent,
     });
+
+    const coords = d.location?.coordinates;
+    const approxLocation =
+      coords && coords.length === 2
+        ? {
+            lat: Number(coords[1].toFixed(3)),
+            lng: Number(coords[0].toFixed(3)),
+          }
+        : undefined;
+
+    return {
+      driverId: String(d.userId),
+      name: d.user.name,
+      photoPath: d.photoPath,
+      ratingAvg: d.ratingAvg,
+      ratingCount: d.ratingCount,
+      distanceKm: Number((d.distanceMeters / 1000).toFixed(2)),
+      tripType: params.tripType,
+      billedHours: pricing.billedHours,
+      routeDistanceKm,
+      billableKm: pricing.billableKm,
+      totalPaise: pricing.totalPaise,
+      advancePaise: pricing.advancePaise,
+      balancePaise: pricing.balancePaise,
+      licenceVerified: true,
+      area: d.address.area,
+      city: d.address.city,
+      ...(approxLocation ? { approxLocation } : {}),
+      ...(expandedSearch ? { expandedSearch: true, appliedRadiusKm } : {}),
+    };
+  });
 
   if (params.maxTotalRupees !== undefined) {
     const maxPaise = params.maxTotalRupees * 100;

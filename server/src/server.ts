@@ -2,11 +2,13 @@ import { createApp } from './app.js';
 import { connectDatabase } from './config/db.js';
 import { ENV } from './config/env.js';
 import { expireUnansweredConfirmedBookings } from './services/booking.service.js';
+import { startLocationBufferFlusher } from './services/driver-location-buffer.service.js';
 import { getPlatformSettings } from './services/settings.service.js';
 
 async function bootstrap() {
   await connectDatabase();
   await getPlatformSettings();
+  startLocationBufferFlusher(10000);
 
   const expiryTimer = setInterval(() => {
     void expireUnansweredConfirmedBookings().catch((err) => {

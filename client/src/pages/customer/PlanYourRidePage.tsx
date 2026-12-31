@@ -771,7 +771,7 @@ export function PlanYourRidePage() {
           </button>
           <div>
             <h1 className="text-sm font-bold leading-tight">Plan Your Ride</h1>
-            <p className="text-[11px] text-white/75">Set pickup &amp; drop to search rides</p>
+            <p className="text-[11px] text-white/75">Set pickup &amp; drop to book a driver</p>
           </div>
         </div>
 
@@ -1190,7 +1190,7 @@ export function PlanYourRidePage() {
           onClick={() => void handleConfirm()}
           className="flex min-h-[46px] w-full items-center justify-center rounded-[8px] bg-[#F4B400] px-4 text-sm font-bold text-[#14213D] shadow-sm transition hover:bg-[#e5a800] disabled:cursor-not-allowed disabled:opacity-50"
         >
-          {confirming ? 'Preparing Rides...' : 'Confirm Location & View Cars'}
+          {confirming ? 'Finding Drivers...' : 'Confirm Location & View Drivers'}
         </button>
       </div>
     </div>

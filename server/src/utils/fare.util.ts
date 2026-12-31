@@ -10,8 +10,11 @@ export interface TripPricingInput {
   singleTripChargePaise: number;
   roundTripChargePaise: number;
   hourlyRatePaise: number;
+  driverHourlyRatePaise?: number;
   minimumHours: number;
   hours?: number;
+  distanceKm?: number;
+  perKmRatePaise?: number;
   markupType: MarkupType;
   markupValue: number; // paise if 'fixed', percent (0-100) if 'percentage'
   advancePercent: number; // 10 to 20
@@ -19,6 +22,9 @@ export interface TripPricingInput {
 
 export interface TripPricingResult {
   billedHours: number;
+  billableKm: number;
+  perKmRatePaise: number;
+  hourlyRateUsedPaise: number;
   driverChargePaise: number;
   markupPaise: number;
   totalPaise: number;
@@ -28,24 +34,62 @@ export interface TripPricingResult {
   amountDuePaise: number; // advance - markup (+: admin pays driver, -: driver owes admin)
 }
 
+export function haversineDistanceKm(
+  lat1: number,
+  lng1: number,
+  lat2: number,
+  lng2: number,
+): number {
+  const toRad = (deg: number) => (deg * Math.PI) / 180;
+  const earthRadiusKm = 6371;
+  const dLat = toRad(lat2 - lat1);
+  const dLng = toRad(lng2 - lng1);
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) ** 2;
+  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  return Number((earthRadiusKm * c).toFixed(2));
+}
+
+export function estimateRoadDistanceKm(
+  pickup: { lat: number; lng: number },
+  destination: { lat: number; lng: number },
+): number {
+  const straight = haversineDistanceKm(pickup.lat, pickup.lng, destination.lat, destination.lng);
+  if (straight <= 0.05) return 0;
+  return Number((straight * 1.25).toFixed(1));
+}
+
 /**
  * Pure pricing & settlement calculation for single, round, and hourly trips.
  * Kept in one function so hourly/single/round formulas can evolve in one place.
  */
 export function calculateTripPricing(input: TripPricingInput): TripPricingResult {
   let billedHours = 0;
+  let billableKm = 0;
+  const perKmRatePaise = Math.max(0, Math.round(input.perKmRatePaise ?? 0));
+  const hourlyRateUsedPaise =
+    input.driverHourlyRatePaise && input.driverHourlyRatePaise > 0
+      ? Math.max(Math.round(input.hourlyRatePaise), Math.round(input.driverHourlyRatePaise))
+      : Math.round(input.hourlyRatePaise);
   let driverChargePaise = 0;
 
   if (input.tripType === 'single') {
     billedHours = SINGLE_TRIP_WINDOW_HOURS;
-    driverChargePaise = Math.round(input.singleTripChargePaise);
+    billableKm = input.distanceKm && input.distanceKm > 0 ? Math.ceil(input.distanceKm) : 0;
+    driverChargePaise = Math.round(
+      input.singleTripChargePaise + billableKm * perKmRatePaise,
+    );
   } else if (input.tripType === 'round') {
     billedHours = ROUND_TRIP_WINDOW_HOURS;
-    driverChargePaise = Math.round(input.roundTripChargePaise);
+    billableKm = input.distanceKm && input.distanceKm > 0 ? Math.ceil(input.distanceKm) * 2 : 0;
+    driverChargePaise = Math.round(
+      input.roundTripChargePaise + billableKm * perKmRatePaise,
+    );
   } else {
     const requestedHours = input.hours ?? input.minimumHours;
     billedHours = Math.max(input.minimumHours, Math.ceil(requestedHours));
-    driverChargePaise = Math.round(input.hourlyRatePaise * billedHours);
+    driverChargePaise = Math.round(hourlyRateUsedPaise * billedHours);
   }
 
   const markupPaise =
@@ -60,6 +104,9 @@ export function calculateTripPricing(input: TripPricingInput): TripPricingResult
 
   return {
     billedHours,
+    billableKm,
+    perKmRatePaise: input.tripType === 'hourly' ? 0 : perKmRatePaise,
+    hourlyRateUsedPaise,
     driverChargePaise,
     markupPaise,
     totalPaise,

@@ -106,3 +106,45 @@ export const STATUS_META: Record<string, { label: string; className: string }> =
     className: 'border-slate-300 bg-slate-100 text-slate-700',
   },
 };
+
+function normalizeGoogleMapsEndpoint(
+  address: string | undefined,
+  lat: number,
+  lng: number,
+): string {
+  const clean = address?.trim();
+  if (clean && !clean.startsWith('Pinned (') && clean.length >= 3) {
+    return clean;
+  }
+  return `${lat},${lng}`;
+}
+
+export function buildGoogleMapsDirectionsUrl(params: {
+  pickupAddress?: string;
+  pickupLat: number;
+  pickupLng: number;
+  dropAddress?: string;
+  dropLat?: number;
+  dropLng?: number;
+}): string {
+  const qs = new URLSearchParams({ api: '1', travelmode: 'driving' });
+  const origin = normalizeGoogleMapsEndpoint(
+    params.pickupAddress,
+    params.pickupLat,
+    params.pickupLng,
+  );
+
+  if (params.dropLat !== undefined && params.dropLng !== undefined) {
+    const destination = normalizeGoogleMapsEndpoint(
+      params.dropAddress,
+      params.dropLat,
+      params.dropLng,
+    );
+    qs.set('origin', origin);
+    qs.set('destination', destination);
+  } else {
+    qs.set('destination', origin);
+  }
+
+  return `https://www.google.com/maps/dir/?${qs.toString()}`;
+}

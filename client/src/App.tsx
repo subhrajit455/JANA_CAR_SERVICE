@@ -26,6 +26,7 @@ import { SelectCarPage } from '@/pages/customer/SelectCarPage';
 import { DriverDashboardPage } from '@/pages/driver/DriverDashboardPage';
 import { DriverLedgerPage } from '@/pages/driver/DriverLedgerPage';
 import { DriverProfilePage } from '@/pages/driver/DriverProfilePage';
+import { DriverTripDetailPage } from '@/pages/driver/DriverTripDetailPage';
 import { CustomerRegisterPage } from '@/pages/public/CustomerRegisterPage';
 import { DriverRegisterPage } from '@/pages/public/DriverRegisterPage';
 import { DriverStatusPage } from '@/pages/public/DriverStatusPage';
@@ -125,6 +126,7 @@ export function App() {
                         <Route path="dashboard" element={<DriverDashboardPage />} />
                         <Route path="status" element={<DriverStatusPage />} />
                         <Route path="ledger" element={<DriverLedgerPage />} />
+                        <Route path="trips/:bookingId" element={<DriverTripDetailPage />} />
                         <Route path="notifications" element={<NotificationsPage />} />
                         <Route path="profile" element={<DriverProfilePage />} />
                         <Route path="*" element={<Navigate to="dashboard" replace />} />

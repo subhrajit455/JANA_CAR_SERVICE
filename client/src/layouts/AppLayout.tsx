@@ -1,12 +1,14 @@
+import { useQuery } from '@tanstack/react-query';
 import {
+  BellRing,
   Bookmark,
   Car,
   ClipboardList,
   CreditCard,
   FileText,
+  Home,
   LayoutDashboard,
   LogOut,
-  MapPin,
   Menu,
   Settings,
   ShieldCheck,
@@ -21,6 +23,8 @@ import { NotificationBell } from '@/components/shared/NotificationBell';
 import { Avatar } from '@/components/ui/Primitives';
 import { useAuth } from '@/context/AuthContext';
 import { useMediaQuery } from '@/hooks/useMediaQuery';
+import { api } from '@/services/api';
+import type { Booking } from '@/types/api.types';
 import { cn } from '@/utils/cn';
 
 interface NavItem {
@@ -36,6 +40,21 @@ export function AppLayout({ children }: { children: ReactNode }) {
   const [adminDrawerOpen, setAdminDrawerOpen] = useState(false);
   const isMobile = useMediaQuery('(max-width: 767px)');
 
+  const { data: driverBookings = [] } = useQuery({
+    queryKey: ['driver-bookings'],
+    enabled: user?.role === 'driver',
+    queryFn: async () => {
+      const res = await api.get<{ success: boolean; data: Booking[] }>('/bookings');
+      return res.data.data;
+    },
+    refetchInterval: 10000,
+  });
+
+  const incomingDriverRequests =
+    user?.role === 'driver'
+      ? driverBookings.filter((b) => b.status === 'CONFIRMED').length
+      : 0;
+
   const handleLogout = async () => {
     await logout();
     navigate('/login');
@@ -44,7 +63,11 @@ export function AppLayout({ children }: { children: ReactNode }) {
   const navItems: NavItem[] =
     user?.role === 'customer'
       ? [
-          { to: '/customer/search', label: 'Book Driver', icon: <MapPin className="h-5 w-5" /> },
+          {
+            to: '/customer/search',
+            label: 'Home',
+            icon: <Home className="h-5 w-5" />,
+          },
           { to: '/customer/bookings', label: 'Bookings', icon: <ClipboardList className="h-5 w-5" /> },
           { to: '/customer/cars', label: 'My Cars', icon: <Car className="h-5 w-5" /> },
           { to: '/customer/places', label: 'Places', icon: <Bookmark className="h-5 w-5" /> },
@@ -276,6 +299,13 @@ export function AppLayout({ children }: { children: ReactNode }) {
                 >
                   {item.icon}
                   {item.label}
+                  {user?.role === 'driver' &&
+                    item.to === '/driver/dashboard' &&
+                    incomingDriverRequests > 0 && (
+                      <span className="rounded-full bg-[#B3261E] px-1.5 py-0.5 text-[10px] font-bold text-white">
+                        {incomingDriverRequests}
+                      </span>
+                    )}
                 </Link>
               ))}
             </nav>
@@ -311,12 +341,29 @@ export function AppLayout({ children }: { children: ReactNode }) {
         </div>
       )}
 
+      {user?.role === 'driver' &&
+        incomingDriverRequests > 0 &&
+        location.pathname !== '/driver/dashboard' && (
+          <Link
+            to="/driver/dashboard"
+            className="flex items-center justify-center gap-2 border-b border-[#F4B400] bg-[#FFF9E6] px-4 py-2 text-xs font-bold text-[#14213D]"
+          >
+            <BellRing className="h-4 w-4 animate-bounce text-[#B3261E]" />
+            <span>
+              {incomingDriverRequests === 1
+                ? '1 new booking request waiting for acceptance'
+                : `${incomingDriverRequests} new booking requests waiting for acceptance`}
+            </span>
+            <span className="underline">Open Trips &gt;</span>
+          </Link>
+        )}
+
       <div className="mx-auto max-w-[1200px] px-3 py-3 sm:px-4 sm:py-5">
         <main className="min-w-0 flex-1">{children}</main>
       </div>
 
       {/* Customer & Driver bottom navigation (< 1024px) */}
-      <nav className="fixed bottom-0 left-0 right-0 z-30 flex items-stretch justify-around border-t border-slate-200 bg-white px-1 py-1 lg:hidden">
+      <nav className="fixed bottom-0 left-0 right-0 z-30 flex items-stretch justify-around gap-1 border-t border-slate-200 bg-white/95 px-2 py-1.5 backdrop-blur-sm lg:hidden">
         {navItems.map((item) => {
           const isActive =
             location.pathname === item.to ||
@@ -326,19 +373,21 @@ export function AppLayout({ children }: { children: ReactNode }) {
               key={item.to}
               to={item.to}
               className={cn(
-                'flex min-h-[44px] min-w-0 flex-1 flex-col items-center justify-center gap-0.5 px-1 py-1 text-[10px] font-medium sm:text-[11px]',
-                isActive ? 'font-bold text-[#14213D]' : 'text-slate-500',
+                'flex min-h-[48px] min-w-0 flex-1 flex-col items-center justify-center gap-0.5 rounded-[12px] px-1 py-1.5 text-[10px] transition-colors sm:text-[11px]',
+                isActive
+                  ? 'bg-[#14213D]/[0.07] font-bold text-[#14213D]'
+                  : 'font-medium text-slate-400 hover:bg-slate-50 hover:text-[#14213D]',
               )}
             >
-              <span
-                className={cn(
-                  'rounded-[6px] px-2 py-0.5',
-                  isActive && 'bg-[#F4B400] text-[#14213D]',
-                )}
-              >
-                {item.icon}
-              </span>
+              <span>{item.icon}</span>
               <span className="max-w-full truncate">{item.label}</span>
+              {user?.role === 'driver' &&
+                item.to === '/driver/dashboard' &&
+                incomingDriverRequests > 0 && (
+                  <span className="ml-0.5 inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[#B3261E] px-1 text-[9px] font-bold text-white">
+                    {incomingDriverRequests}
+                  </span>
+                )}
             </Link>
           );
         })}

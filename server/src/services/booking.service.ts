@@ -16,8 +16,10 @@ import { ReviewModel } from '../models/review.model.js';
 import { UserModel } from '../models/user.model.js';
 import { calculateTripEndCharges, calculateTripPricing } from '../utils/fare.util.js';
 import { AppError } from '../utils/response.util.js';
+import { queueDriverAndBookingLocation } from './driver-location-buffer.service.js';
 import { createBookingLedgerEntry } from './ledger.service.js';
-import { notifyUser } from './notification.service.js';
+import { resolveRouteDistanceKm } from './map.service.js';
+import { notifyAdmins, notifyUser } from './notification.service.js';
 import { sendCashCollectionOtp, verifyCashCollectionOtp } from './otp.service.js';
 import { refundAdvancePayment } from './payment.service.js';
 import { getPlatformSettings } from './settings.service.js';
@@ -180,13 +182,26 @@ export async function createBooking(params: {
     throw new AppError('Pickup date and time must be in the future', 400, 'PAST_START_TIME');
   }
 
+  const routeDistanceKm = await resolveRouteDistanceKm(
+    { lat: params.lat, lng: params.lng },
+    { lat: params.dropLat, lng: params.dropLng },
+  );
+
+  const effectivePerKmPaise =
+    driverProfile.perKmRatePaise && driverProfile.perKmRatePaise > 0
+      ? Math.max(driverProfile.perKmRatePaise, settings.perKmRatePaise)
+      : settings.perKmRatePaise;
+
   const pricing = calculateTripPricing({
     tripType: params.tripType,
     singleTripChargePaise: driverProfile.singleTripChargePaise,
     roundTripChargePaise: driverProfile.roundTripChargePaise,
     hourlyRatePaise: settings.hourlyRatePaise,
+    driverHourlyRatePaise: driverProfile.hourlyRatePaise,
     minimumHours: settings.minimumHours,
     hours: params.expectedHours,
+    distanceKm: routeDistanceKm,
+    perKmRatePaise: effectivePerKmPaise,
     markupType: settings.markupType,
     markupValue: settings.markupValue,
     advancePercent: settings.advancePercent,
@@ -200,17 +215,61 @@ export async function createBooking(params: {
         : pricing.billedHours;
   const expectedEnd = new Date(start.getTime() + windowHours * 60 * 60 * 1000);
 
-  const overlap = await hasDriverBookingOverlap({
-    driverId: params.driverId,
-    startTime: start,
-    expectedEndTime: expectedEnd,
-  });
-  if (overlap) {
+  const [overlap, activeTripNow] = await Promise.all([
+    hasDriverBookingOverlap({
+      driverId: params.driverId,
+      startTime: start,
+      expectedEndTime: expectedEnd,
+    }),
+    BookingModel.findOne({
+      driverId: params.driverId,
+      status: { $in: ['STARTED', 'ENDED'] },
+    })
+      .select('_id')
+      .lean(),
+  ]);
+
+  if (overlap || activeTripNow) {
     throw new AppError(
-      'Driver already has an overlapping booking (30-minute buffer required)',
+      'Driver already has an active or overlapping booking (30-minute buffer required)',
       409,
       'BOOKING_OVERLAP',
     );
+  }
+
+  const existingPending = await BookingModel.findOne({
+    customerId: params.customerId,
+    driverId: params.driverId,
+    carId: params.carId,
+    tripType: params.tripType,
+    startTime: start,
+    status: 'PENDING_PAYMENT',
+  });
+
+  if (existingPending) {
+    const advanceChanged = existingPending.advancePaise !== pricing.advancePaise;
+    existingPending.pickupAddress = params.pickupAddress;
+    existingPending.pickupLocation = { type: 'Point', coordinates: [params.lng, params.lat] };
+    existingPending.dropAddress = params.dropAddress;
+    existingPending.dropLocation = { type: 'Point', coordinates: [params.dropLng, params.dropLat] };
+    existingPending.expectedHours = windowHours;
+    existingPending.expectedEndTime = expectedEnd;
+    existingPending.bookedHours = pricing.billedHours;
+    existingPending.distanceKm = routeDistanceKm;
+    existingPending.perKmRatePaise = pricing.perKmRatePaise;
+    existingPending.driverChargePaise = pricing.driverChargePaise;
+    existingPending.markupPaise = pricing.markupPaise;
+    existingPending.totalPaise = pricing.totalPaise;
+    existingPending.advancePercent = pricing.advancePercent;
+    existingPending.advancePaise = pricing.advancePaise;
+    existingPending.extraHourRatePaise = settings.extraHourRatePaise;
+    existingPending.balancePaise = pricing.balancePaise;
+    existingPending.amountDuePaise = pricing.amountDuePaise;
+    if (advanceChanged) {
+      existingPending.razorpayOrderId = undefined;
+    }
+    await existingPending.save();
+    return existingPending;
   }
 
   return BookingModel.create({
@@ -227,6 +286,8 @@ export async function createBooking(params: {
     expectedHours: windowHours,
     expectedEndTime: expectedEnd,
     bookedHours: pricing.billedHours,
+    distanceKm: routeDistanceKm,
+    perKmRatePaise: pricing.perKmRatePaise,
     driverChargePaise: pricing.driverChargePaise,
     markupPaise: pricing.markupPaise,
     totalPaise: pricing.totalPaise,
@@ -347,22 +408,19 @@ export async function updateBookingLiveLocation(
   lat: number,
   lng: number,
 ) {
-  const booking = await BookingModel.findOne({ _id: bookingId, driverId });
+  const booking = await BookingModel.findOne({ _id: bookingId, driverId })
+    .select('_id status')
+    .lean();
   if (!booking) throw new AppError('Booking not found', 404, 'NOT_FOUND');
   if (!['ACCEPTED', 'STARTED'].includes(booking.status)) {
-    throw new AppError('Live location updates are active only during ACCEPTED or STARTED trips', 400, 'INVALID_BOOKING_STATUS');
+    throw new AppError(
+      'Live location updates are active only during ACCEPTED or STARTED trips',
+      400,
+      'INVALID_BOOKING_STATUS',
+    );
   }
 
-  booking.liveLocation = { type: 'Point', coordinates: [lng, lat] };
-  booking.liveLocationUpdatedAt = new Date();
-  await booking.save();
-
-  await DriverProfileModel.updateOne(
-    { userId: driverId },
-    { $set: { location: { type: 'Point', coordinates: [lng, lat] } } },
-  );
-
-  return booking;
+  return queueDriverAndBookingLocation({ driverId, bookingId, lat, lng });
 }
 
 export async function driverStartTrip(driverId: string, bookingId: string, otp: string) {
@@ -576,8 +634,17 @@ export async function cancelBooking(params: {
   const booking = await BookingModel.findById(params.bookingId);
   if (!booking) throw new AppError('Booking not found', 404, 'NOT_FOUND');
 
-  if (params.actorRole === 'customer' && String(booking.customerId) !== params.actorId) {
-    throw new AppError('Forbidden', 403, 'FORBIDDEN');
+  if (params.actorRole === 'customer') {
+    if (String(booking.customerId) !== params.actorId) {
+      throw new AppError('Forbidden', 403, 'FORBIDDEN');
+    }
+    if (booking.status !== 'PENDING_PAYMENT') {
+      throw new AppError(
+        'Confirmed bookings cannot be cancelled directly. Please contact Admin for cancellation assistance.',
+        403,
+        'ADMIN_CANCELLATION_REQUIRED',
+      );
+    }
   }
 
   assertValidTransition(booking.status, 'CANCELLED');
@@ -643,6 +710,35 @@ export async function cancelBooking(params: {
   ]);
 
   return booking;
+}
+
+export async function requestBookingCancellation(params: {
+  bookingId: string;
+  customerId: string;
+  reason: string;
+}) {
+  const booking = await BookingModel.findOne({
+    _id: params.bookingId,
+    customerId: params.customerId,
+  }).lean();
+  if (!booking) throw new AppError('Booking not found', 404, 'NOT_FOUND');
+
+  if (!['CONFIRMED', 'ACCEPTED'].includes(booking.status)) {
+    throw new AppError(
+      'Cancellation requests can only be submitted before the trip starts',
+      400,
+      'INVALID_BOOKING_STATUS',
+    );
+  }
+
+  await notifyAdmins({
+    title: 'Customer Cancellation Request',
+    message: `Customer requested cancellation for ${booking.bookingCode}. Reason: ${params.reason}`,
+    type: 'cancellation_request',
+    bookingId: String(booking._id),
+  });
+
+  return { requested: true, bookingCode: booking.bookingCode };
 }
 
 const POST_TRIP_CONTACT_WINDOW_MS = 30 * 60 * 1000;
@@ -750,6 +846,9 @@ export async function getBookingByIdForUser(params: {
   if (params.role === 'driver') {
     return {
       ...booking,
+      markupPaise: undefined,
+      totalPaise: undefined,
+      advancePercent: undefined,
       otpCode: undefined,
       driverUpiId: driverProfile?.upiId,
       payments,
@@ -782,7 +881,10 @@ export async function getBookingByIdForUser(params: {
 export async function listCustomerBookings(customerId: string) {
   await expireUnansweredConfirmedBookings({ customerId });
 
-  const bookings = await BookingModel.find({ customerId })
+  const bookings = await BookingModel.find({
+    customerId,
+    status: { $ne: 'PENDING_PAYMENT' },
+  })
     .select('+otpCode')
     .populate('carId', 'make modelName registrationNumber fuel transmission photoPath')
     .populate('driverId', 'name phone')
@@ -843,6 +945,9 @@ export async function listDriverBookings(driverId: string) {
 
   return bookings.map((b: IBooking | Record<string, unknown>) => ({
     ...b,
+    markupPaise: undefined,
+    totalPaise: undefined,
+    advancePercent: undefined,
     otpCode: undefined,
     driverUpiId: profile?.upiId,
   }));

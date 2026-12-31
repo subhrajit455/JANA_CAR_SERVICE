@@ -25,9 +25,11 @@ const envSchema = z.object({
   RAZORPAY_KEY_SECRET: z.string().optional().default(''),
   RAZORPAY_WEBHOOK_SECRET: z.string().optional().default(''),
   SMS_PROVIDER: z.enum(['mock', 'disabled']).default('mock'),
-  WHATSAPP_PROVIDER: z.enum(['mock', 'meta']).default('mock'),
+  WHATSAPP_PROVIDER: z.enum(['mock', 'meta', 'fast2sms']).default('mock'),
   META_WHATSAPP_TOKEN: z.string().optional().default(''),
   META_WHATSAPP_PHONE_NUMBER_ID: z.string().optional().default(''),
+  FAST2SMS_API_KEY: z.string().optional().default(''),
+  FAST2SMS_WHATSAPP_NUMBER_ID: z.string().optional().default(''),
 });
 
 const parsed = envSchema.safeParse(process.env);

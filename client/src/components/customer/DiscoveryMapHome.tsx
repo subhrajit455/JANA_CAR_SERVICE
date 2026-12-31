@@ -1,30 +1,41 @@
+import { useQuery } from '@tanstack/react-query';
 import {
   ArrowRight,
   Bell,
   Bookmark,
   Car,
   ChevronDown,
+  ChevronRight,
   ChevronUp,
   ClipboardList,
+  FileText,
+  Home,
   LocateFixed,
   LogOut,
   MapPin,
   Menu,
   Navigation,
+  ShieldCheck,
   User,
   X,
 } from 'lucide-react';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { DiscoveryMapCanvas } from '@/components/customer/DiscoveryMapCanvas';
-import { Avatar } from '@/components/ui/Primitives';
+import { Avatar, StatusBadge } from '@/components/ui/Primitives';
 import { useAuth } from '@/context/AuthContext';
 import { useToast } from '@/context/ToastContext';
 import { useLiveUserLocation } from '@/hooks/useLiveUserLocation';
 import { useNotifications } from '@/hooks/useNotifications';
+import { api, getPrivateUploadUrl } from '@/services/api';
 import { reverseGeocodeMapPoint } from '@/services/maps.api';
+import type { Booking, NearbyDriver, TripType } from '@/types/api.types';
 import type { DiscoveryTripMode, RideBookingDraft } from '@/types/map.types';
+import { formatDateTime } from '@/utils/format';
 import { hasValidCoords, loadRideDraft, saveRideDraft } from '@/utils/ride-draft';
+
+const ACTIVE_BOOKING_STATUSES = ['CONFIRMED', 'ACCEPTED', 'STARTED', 'ENDED'];
+const DEFAULT_DISCOVERY_COORDS = { lat: 22.5726, lng: 88.3639 };
 
 export function DiscoveryMapHome() {
   const { user, logout } = useAuth();
@@ -44,6 +55,66 @@ export function DiscoveryMapHome() {
   const { userLocation } = useLiveUserLocation(true);
   const dragStartYRef = useRef<number | null>(null);
   const mountedRef = useRef(true);
+
+  const discoveryCenter = useMemo(
+    () =>
+      hasValidCoords(draft.pickupCoordinates)
+        ? draft.pickupCoordinates!
+        : userLocation
+          ? { lat: userLocation.lat, lng: userLocation.lng }
+          : DEFAULT_DISCOVERY_COORDS,
+    [draft.pickupCoordinates, userLocation],
+  );
+
+  const apiTripType: TripType =
+    draft.tripType === 'Round-Trip'
+      ? 'round'
+      : draft.tripType === 'Hourly'
+        ? 'hourly'
+        : 'single';
+
+  const { data: nearbyDrivers = [], isLoading: loadingDrivers } = useQuery({
+    queryKey: [
+      'home-nearby-drivers',
+      Number(discoveryCenter.lat.toFixed(3)),
+      Number(discoveryCenter.lng.toFixed(3)),
+      apiTripType,
+    ],
+    enabled: Boolean(user),
+    queryFn: async () => {
+      const startTime = new Date(Date.now() + 30 * 60 * 1000).toISOString();
+      const res = await api.get<{ success: boolean; data: NearbyDriver[] }>(
+        '/customers/search-drivers',
+        {
+          params: {
+            lat: discoveryCenter.lat,
+            lng: discoveryCenter.lng,
+            tripType: apiTripType,
+            startTime,
+            expectedHours: apiTripType === 'hourly' ? draft.expectedHours || 4 : apiTripType === 'round' ? 4 : 2,
+            sortBy: 'nearest',
+          },
+        },
+      );
+      return res.data.data;
+    },
+    refetchInterval: 30000,
+  });
+
+  const { data: customerBookings = [] } = useQuery({
+    queryKey: ['customer-bookings'],
+    enabled: Boolean(user),
+    queryFn: async () => {
+      const res = await api.get<{ success: boolean; data: Booking[] }>('/bookings');
+      return res.data.data;
+    },
+    refetchInterval: 10000,
+  });
+
+  const activeBooking = useMemo(
+    () => customerBookings.find((b) => ACTIVE_BOOKING_STATUSES.includes(b.status)) ?? null,
+    [customerBookings],
+  );
 
   useEffect(() => {
     mountedRef.current = true;
@@ -184,6 +255,7 @@ export function DiscoveryMapHome() {
           pickupCoordinates={draft.pickupCoordinates}
           destinationCoordinates={draft.destinationCoordinates}
           userLocation={userLocation}
+          nearbyDrivers={nearbyDrivers}
           recenterSignal={recenterSignal}
         />
 
@@ -205,17 +277,18 @@ export function DiscoveryMapHome() {
             <button
               type="button"
               onClick={() => goToPlanRide(draft.tripType)}
-              className="flex min-w-0 flex-1 items-center gap-2 rounded-full px-1.5 py-1 text-left hover:bg-slate-50"
+              className="flex min-w-0 flex-1 items-center gap-1.5 rounded-full px-2 py-1.5 text-left hover:bg-slate-50"
             >
-              <span className="h-2.5 w-2.5 shrink-0 rounded-full bg-[#1E7F4F]" />
-              <div className="min-w-0 flex-1">
-                <p className="truncate text-xs font-semibold text-[#14213D]">{pickupLabel}</p>
-                {draft.pickupPincode && !detectingGps && (
-                  <p className="truncate text-[10px] font-medium text-slate-500">
-                    PIN {draft.pickupPincode}
-                  </p>
+              <span className="min-w-0 truncate text-xs font-semibold text-[#14213D]">
+                {pickupLabel}
+              </span>
+              {draft.pickupPincode &&
+                !detectingGps &&
+                !pickupLabel.includes(draft.pickupPincode) && (
+                  <span className="shrink-0 text-[11px] font-medium text-slate-500">
+                    · {draft.pickupPincode}
+                  </span>
                 )}
-              </div>
             </button>
 
             <button
@@ -258,6 +331,36 @@ export function DiscoveryMapHome() {
             className={`h-5 w-5 fill-[#14213D] text-[#14213D] ${detectingGps ? 'animate-pulse fill-[#1E7F4F] text-[#1E7F4F]' : ''}`}
           />
         </button>
+
+        {/* Bottom-right live verified drivers pill */}
+        <button
+          type="button"
+          onClick={() => {
+            if (
+              hasValidCoords(draft.pickupCoordinates) &&
+              hasValidCoords(draft.destinationCoordinates)
+            ) {
+              navigate('/customer/select-car', { state: draft });
+            } else {
+              goToPlanRide(draft.tripType);
+            }
+          }}
+          className="absolute bottom-7 right-3 z-[500] flex items-center gap-2 rounded-full border border-[#14213D]/15 bg-white/95 px-3 py-2 text-xs font-bold text-[#14213D] shadow-md backdrop-blur-sm transition hover:bg-[#F4B400] active:scale-95"
+        >
+          <span
+            className={`h-2 w-2 shrink-0 rounded-full ${
+              nearbyDrivers.length > 0 ? 'animate-pulse bg-[#1E7F4F]' : 'bg-slate-400'
+            }`}
+          />
+          <span>
+            {loadingDrivers
+              ? 'Finding drivers...'
+              : nearbyDrivers.length === 1
+                ? '1 driver nearby'
+                : `${nearbyDrivers.length} drivers nearby`}
+          </span>
+          <ChevronRight className="h-3.5 w-3.5 text-slate-500" />
+        </button>
       </div>
 
       {/* Overlapping Draggable Bottom Sheet */}
@@ -299,7 +402,37 @@ export function DiscoveryMapHome() {
           </div>
         </div>
 
-        <div className="space-y-2.5 px-3.5 pb-2.5 pt-3">
+        <div className="max-h-[56dvh] space-y-2.5 overflow-y-auto px-3.5 pb-2.5 pt-3">
+          {activeBooking && (
+            <Link
+              to={`/customer/bookings/${activeBooking._id}`}
+              className="flex items-center justify-between gap-2.5 rounded-[12px] border border-[#14213D]/15 bg-[#EFF3FB]/70 p-2.5 text-left transition hover:border-[#14213D] active:scale-[0.99]"
+            >
+              <div className="flex min-w-0 items-center gap-2.5">
+                <Avatar
+                  src={getPrivateUploadUrl(activeBooking.driver?.photoPath)}
+                  name={activeBooking.driver?.name || 'Driver'}
+                  size="sm"
+                />
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5">
+                    <p className="truncate text-xs font-bold text-[#14213D]">
+                      {activeBooking.driver?.name || 'Driver Assigned'}
+                    </p>
+                    <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-[#1E7F4F]" />
+                  </div>
+                  <p className="truncate text-[10px] font-medium text-slate-600">
+                    {activeBooking.bookingCode} · {formatDateTime(activeBooking.startTime)}
+                  </p>
+                </div>
+              </div>
+              <div className="flex shrink-0 items-center gap-1.5">
+                <StatusBadge status={activeBooking.status} />
+                <ChevronRight className="h-4 w-4 text-slate-400" />
+              </div>
+            </Link>
+          )}
+
           <div className="grid grid-cols-2 gap-2.5">
             <button
               type="button"
@@ -319,10 +452,10 @@ export function DiscoveryMapHome() {
                   <ArrowRight className="h-3.5 w-3.5 text-[#14213D]/60 transition-transform group-hover:translate-x-0.5" />
                 </div>
                 <p className="mt-0.5 text-[11px] leading-tight text-slate-600">
-                  One side drop-off journey
+                  One-side driver drop-off
                 </p>
                 <span className="mt-2 inline-flex items-center gap-1 rounded-full bg-[#14213D] px-2.5 py-0.5 text-[10px] font-bold text-[#F4B400]">
-                  Book now &gt;
+                  Book driver &gt;
                 </span>
               </div>
             </button>
@@ -335,7 +468,7 @@ export function DiscoveryMapHome() {
               <div className="flex h-16 w-full items-center justify-center rounded-[10px] bg-white/70 px-1">
                 <img
                   src="/images/round-trip-card.svg"
-                  alt="Round-Trip return ride"
+                  alt="Round-Trip return driver"
                   className="pointer-events-none h-14 w-full object-contain transition-transform duration-200 group-hover:scale-105"
                 />
               </div>
@@ -345,10 +478,10 @@ export function DiscoveryMapHome() {
                   <ArrowRight className="h-3.5 w-3.5 text-[#14213D]/60 transition-transform group-hover:translate-x-0.5" />
                 </div>
                 <p className="mt-0.5 text-[11px] leading-tight text-slate-600">
-                  Two-way return cab
+                  Two-way return driver
                 </p>
                 <span className="mt-2 inline-flex items-center gap-1 rounded-full bg-[#F4B400] px-2.5 py-0.5 text-[10px] font-bold text-[#14213D]">
-                  Book now &gt;
+                  Book driver &gt;
                 </span>
               </div>
             </button>
@@ -365,15 +498,15 @@ export function DiscoveryMapHome() {
                 <ArrowRight className="h-3.5 w-3.5 text-[#1E7F4F] transition-transform group-hover:translate-x-0.5" />
               </div>
               <p className="mt-0.5 text-[11px] leading-tight text-slate-600">
-                Flexible multi-stop hours
+                Flexible multi-stop driver
               </p>
               <span className="mt-2 inline-flex items-center gap-1 rounded-full bg-[#1E7F4F] px-2.5 py-0.5 text-[10px] font-bold text-white">
-                Book now &gt;
+                Book driver &gt;
               </span>
             </div>
             <img
               src="/images/hourly-card.svg"
-              alt="Hourly multi-stop rental"
+              alt="Hourly multi-stop driver"
               className="pointer-events-none h-14 w-28 shrink-0 object-contain transition-transform duration-200 group-hover:scale-105"
             />
           </button>
@@ -395,12 +528,12 @@ export function DiscoveryMapHome() {
         </div>
 
         {/* Consistent 5-Item Mobile Navigation Bar matching AppLayout */}
-        <nav className="flex items-stretch justify-around border-t border-slate-200 bg-white px-1 py-1">
+        <nav className="flex items-stretch justify-around gap-1 border-t border-slate-200 bg-white/95 px-2 py-1.5 backdrop-blur-sm">
           {[
             {
               to: '/customer/search',
-              label: 'Book Driver',
-              icon: <MapPin className="h-5 w-5" />,
+              label: 'Home',
+              icon: <Home className="h-5 w-5" />,
               active: true,
             },
             {
@@ -431,17 +564,13 @@ export function DiscoveryMapHome() {
             <Link
               key={item.to}
               to={item.to}
-              className={`flex min-h-[44px] min-w-0 flex-1 flex-col items-center justify-center gap-0.5 px-1 py-1 text-[10px] sm:text-[11px] ${
-                item.active ? 'font-bold text-[#14213D]' : 'font-medium text-slate-500'
+              className={`flex min-h-[48px] min-w-0 flex-1 flex-col items-center justify-center gap-0.5 rounded-[12px] px-1 py-1.5 text-[10px] transition-colors sm:text-[11px] ${
+                item.active
+                  ? 'bg-[#14213D]/[0.07] font-bold text-[#14213D]'
+                  : 'font-medium text-slate-400 hover:bg-slate-50 hover:text-[#14213D]'
               }`}
             >
-              <span
-                className={`rounded-[6px] px-2 py-0.5 ${
-                  item.active ? 'bg-[#F4B400] text-[#14213D]' : ''
-                }`}
-              >
-                {item.icon}
-              </span>
+              <span>{item.icon}</span>
               <span className="max-w-full truncate">{item.label}</span>
             </Link>
           ))}
@@ -452,57 +581,150 @@ export function DiscoveryMapHome() {
       {menuOpen && (
         <div className="fixed inset-0 z-[700] flex">
           <div
-            className="fixed inset-0 bg-[#14213D]/60"
+            className="fixed inset-0 bg-[#14213D]/55 backdrop-blur-[2px]"
             onClick={() => setMenuOpen(false)}
           />
-          <aside className="relative z-10 flex h-full w-72 flex-col bg-[#14213D] text-white">
-            <div className="flex items-center justify-between border-b border-white/10 px-4 py-4">
-              <div className="flex items-center gap-3 min-w-0">
-                <Avatar name={user?.name} size="md" className="border-white/20" />
-                <div className="min-w-0">
-                  <p className="truncate text-sm font-bold text-white">{user?.name}</p>
-                  <p className="truncate text-xs text-white/70">{user?.phone || user?.email}</p>
+          <aside
+            role="dialog"
+            aria-modal="true"
+            aria-label="Account menu"
+            className="relative z-10 flex h-full w-[82vw] max-w-[310px] flex-col overflow-hidden rounded-r-[24px] bg-[#F6F7F9] text-[#14213D] shadow-2xl"
+          >
+            {/* Brand + Profile Hero Header */}
+            <div className="bg-gradient-to-br from-[#14213D] via-[#172748] to-[#1d315a] px-4 pb-4 pt-4 text-white">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2.5">
+                  <img
+                    src="/images/jana-logo.jpg"
+                    alt="Jana Car Service"
+                    className="h-8 w-8 rounded-[8px] border border-white/20 object-cover"
+                  />
+                  <div>
+                    <p className="text-sm font-bold leading-tight text-white">Jana Car Service</p>
+                    <p className="text-[9px] font-semibold uppercase tracking-wider text-[#F4B400]">
+                      Verified Chauffeurs
+                    </p>
+                  </div>
                 </div>
+                <button
+                  type="button"
+                  onClick={() => setMenuOpen(false)}
+                  aria-label="Close menu"
+                  className="flex h-9 w-9 items-center justify-center rounded-full bg-white/15 text-white transition hover:bg-white/25"
+                >
+                  <X className="h-4 w-4" />
+                </button>
               </div>
-              <button
-                type="button"
+
+              <Link
+                to="/customer/profile"
                 onClick={() => setMenuOpen(false)}
-                aria-label="Close menu"
-                className="flex h-9 w-9 items-center justify-center rounded-[8px] text-white/80 hover:bg-white/10"
+                className="mt-4 flex items-center justify-between gap-3 rounded-[14px] border border-white/15 bg-white/10 p-3 transition hover:bg-white/15"
               >
-                <X className="h-5 w-5" />
-              </button>
+                <div className="flex min-w-0 items-center gap-3">
+                  <Avatar name={user?.name} size="md" className="border-white/25" />
+                  <div className="min-w-0">
+                    <p className="truncate text-sm font-bold text-white">{user?.name}</p>
+                    <p className="truncate text-xs text-white/75">{user?.phone || user?.email}</p>
+                  </div>
+                </div>
+                <ChevronRight className="h-4 w-4 shrink-0 text-white/70" />
+              </Link>
             </div>
 
-            <nav className="flex-1 space-y-1 overflow-y-auto p-3">
-              {[
-                { to: '/customer/plan-ride', label: 'Plan a Ride', icon: <MapPin className="h-4 w-4" /> },
-                { to: '/customer/bookings', label: 'My Bookings', icon: <ClipboardList className="h-4 w-4" /> },
-                { to: '/customer/cars', label: 'My Cars', icon: <Car className="h-4 w-4" /> },
-                { to: '/customer/places', label: 'Saved Places', icon: <Bookmark className="h-4 w-4" /> },
-                { to: '/customer/notifications', label: 'Notifications', icon: <Bell className="h-4 w-4" /> },
-                { to: '/customer/profile', label: 'Profile', icon: <User className="h-4 w-4" /> },
-              ].map((item) => (
-                <Link
-                  key={item.to}
-                  to={item.to}
-                  onClick={() => setMenuOpen(false)}
-                  className="flex min-h-[44px] items-center gap-3 rounded-[8px] px-3 py-2 text-sm font-medium text-white/90 hover:bg-white/10"
-                >
-                  {item.icon}
-                  {item.label}
-                </Link>
-              ))}
+            {/* Menu List */}
+            <nav className="flex-1 space-y-3 overflow-y-auto p-3.5">
+              <div className="divide-y divide-slate-100 overflow-hidden rounded-[14px] border border-slate-200/90 bg-white shadow-2xs">
+                {[
+                  {
+                    to: '/customer/plan-ride',
+                    label: 'Plan a Ride',
+                    icon: <MapPin className="h-4 w-4 text-[#14213D]" />,
+                    iconBg: 'bg-[#F4B400]/25',
+                  },
+                  {
+                    to: '/customer/bookings',
+                    label: 'My Bookings',
+                    icon: <ClipboardList className="h-4 w-4 text-[#14213D]" />,
+                    iconBg: 'bg-[#F6F7F9]',
+                  },
+                  {
+                    to: '/customer/cars',
+                    label: 'My Cars',
+                    icon: <Car className="h-4 w-4 text-[#14213D]" />,
+                    iconBg: 'bg-[#F6F7F9]',
+                  },
+                  {
+                    to: '/customer/places',
+                    label: 'Saved Places',
+                    icon: <Bookmark className="h-4 w-4 text-[#14213D]" />,
+                    iconBg: 'bg-[#F6F7F9]',
+                  },
+                  {
+                    to: '/customer/notifications',
+                    label: 'Notifications',
+                    icon: <Bell className="h-4 w-4 text-[#14213D]" />,
+                    iconBg: 'bg-[#F6F7F9]',
+                    badge: unreadCount > 0 ? unreadCount : undefined,
+                  },
+                  {
+                    to: '/customer/profile',
+                    label: 'Account & Profile',
+                    icon: <User className="h-4 w-4 text-[#14213D]" />,
+                    iconBg: 'bg-[#F6F7F9]',
+                  },
+                ].map((item) => (
+                  <Link
+                    key={item.to}
+                    to={item.to}
+                    onClick={() => setMenuOpen(false)}
+                    className="flex min-h-[50px] items-center justify-between gap-3 px-3 py-2.5 text-sm font-semibold text-[#14213D] transition hover:bg-slate-50"
+                  >
+                    <div className="flex items-center gap-3">
+                      <span
+                        className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-[9px] ${item.iconBg}`}
+                      >
+                        {item.icon}
+                      </span>
+                      <span>{item.label}</span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      {item.badge !== undefined && (
+                        <span className="rounded-full bg-[#F4B400] px-2 py-0.5 text-[10px] font-bold text-[#14213D]">
+                          {item.badge}
+                        </span>
+                      )}
+                      <ChevronRight className="h-4 w-4 text-slate-400" />
+                    </div>
+                  </Link>
+                ))}
+              </div>
+
+              <Link
+                to="/terms"
+                onClick={() => setMenuOpen(false)}
+                className="flex min-h-[44px] items-center justify-between gap-3 rounded-[14px] border border-slate-200/90 bg-white px-3.5 py-2 text-xs font-semibold text-slate-600 shadow-2xs transition hover:text-[#14213D]"
+              >
+                <span className="flex items-center gap-2.5">
+                  <FileText className="h-4 w-4 text-slate-400" />
+                  Terms &amp; Cancellation Policy
+                </span>
+                <ChevronRight className="h-4 w-4 text-slate-400" />
+              </Link>
             </nav>
 
-            <div className="border-t border-white/10 p-3">
+            {/* Footer Sign Out */}
+            <div
+              className="border-t border-slate-200 bg-white p-3.5"
+              style={{ paddingBottom: 'calc(0.875rem + env(safe-area-inset-bottom))' }}
+            >
               <button
                 type="button"
                 onClick={() => void handleLogout()}
-                className="flex min-h-[44px] w-full items-center gap-3 rounded-[8px] px-3 py-2 text-sm font-medium text-white/90 hover:bg-white/10"
+                className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-[12px] border border-[#B3261E]/25 bg-[#B3261E]/5 px-4 text-sm font-bold text-[#B3261E] transition hover:bg-[#B3261E]/10"
               >
                 <LogOut className="h-4 w-4" />
-                Logout
+                Sign Out
               </button>
             </div>
           </aside>

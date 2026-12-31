@@ -1,8 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowLeft, KeyRound, Lock, Phone, ShieldCheck, Star } from 'lucide-react';
+import { ArrowLeft, Clock, KeyRound, Lock, Phone, ShieldCheck, Star } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
-import { useState } from 'react';
-import { Link, useParams } from 'react-router-dom';
+import { useEffect, useState } from 'react';
+import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import { MapPicker } from '@/components/shared/MapPicker';
 import {
   Avatar,
@@ -61,6 +61,43 @@ function loadRazorpayCheckoutScript(): Promise<boolean> {
   });
 }
 
+function TripElapsedBadge({
+  actualStartTime,
+  tripType,
+  bookedHours,
+}: {
+  actualStartTime: string;
+  tripType: Booking['tripType'];
+  bookedHours: number;
+}) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const id = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(id);
+  }, []);
+  const elapsedSec = Math.max(0, Math.floor((now - new Date(actualStartTime).getTime()) / 1000));
+  const hrs = Math.floor(elapsedSec / 3600);
+  const mins = Math.floor((elapsedSec % 3600) / 60);
+  const secs = elapsedSec % 60;
+  const formatted = `${String(hrs).padStart(2, '0')}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-[#1E7F4F]/30 bg-[#1E7F4F]/10 px-3.5 py-2.5 text-xs">
+      <div className="flex items-center gap-2 font-semibold text-[#1E7F4F]">
+        <Clock className="h-4 w-4 shrink-0" />
+        <span>
+          {tripType === 'hourly'
+            ? `Hourly Timer (${bookedHours}h booked • extra hours dynamic)`
+            : 'Trip In Progress • Fixed route fare'}
+        </span>
+      </div>
+      <span className="rounded bg-[#14213D] px-2 py-0.5 font-mono text-xs font-bold tabular-nums text-[#F4B400]">
+        {formatted}
+      </span>
+    </div>
+  );
+}
+
 const TIMELINE_STEPS = ['Confirmed', 'Accepted', 'Started', 'Ended', 'Paid'];
 
 function getTimelineIndex(status: Booking['status']): number {
@@ -74,9 +111,14 @@ function getTimelineIndex(status: Booking['status']): number {
 
 export function CustomerBookingDetailPage() {
   const { bookingId } = useParams<{ bookingId: string }>();
+  const location = useLocation();
+  const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { user } = useAuth();
   const { showToast } = useToast();
+
+  const navState =
+    (location.state as { returnTo?: string; returnState?: unknown } | null) ?? null;
 
   const [paymentModeState, setPaymentModeState] = useState<'idle' | 'pending' | 'failed'>('idle');
   const [cancelOpen, setCancelOpen] = useState(false);
@@ -254,12 +296,22 @@ export function CustomerBookingDetailPage() {
 
   const cancelMutation = useMutation({
     mutationFn: async () => {
-      await api.post(`/bookings/${bookingId}/cancel`, { reason: cancelReason });
+      if (booking?.status === 'PENDING_PAYMENT') {
+        await api.post(`/bookings/${bookingId}/cancel`, { reason: cancelReason });
+        return 'cancelled';
+      }
+      await api.post(`/bookings/${bookingId}/cancel-request`, { reason: cancelReason });
+      return 'requested';
     },
-    onSuccess: () => {
+    onSuccess: (mode) => {
       setCancelOpen(false);
       setCancelReason('');
-      showToast('Booking cancelled.', 'info');
+      showToast(
+        mode === 'cancelled'
+          ? 'Unpaid booking discarded.'
+          : 'Cancellation request sent to Admin. Our team will assist you shortly.',
+        'info',
+      );
       void queryClient.invalidateQueries({ queryKey: ['booking-detail', bookingId] });
     },
     onError: (e) => setErrorMsg(extractApiError(e)),
@@ -295,18 +347,35 @@ export function CustomerBookingDetailPage() {
   const pickupLng = booking.pickupLocation.coordinates[0];
   const liveLoc = booking.driver?.liveLocation;
 
+  const handleBack = () => {
+    if (booking.status === 'PENDING_PAYMENT') {
+      if (navState?.returnTo) {
+        navigate(navState.returnTo, { state: navState.returnState });
+        return;
+      }
+      if (window.history.length > 1) {
+        navigate(-1);
+        return;
+      }
+      navigate('/customer/select-car');
+      return;
+    }
+    navigate('/customer/bookings');
+  };
+
   return (
     <div className="mx-auto max-w-4xl space-y-4 pb-6">
       {/* Compact App Header */}
       <div className="flex items-center justify-between gap-3">
         <div className="flex min-w-0 items-center gap-2.5">
-          <Link
-            to="/customer/bookings"
-            aria-label="Back to All Bookings"
+          <button
+            type="button"
+            onClick={handleBack}
+            aria-label={booking.status === 'PENDING_PAYMENT' ? 'Go back' : 'Back to All Bookings'}
             className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[10px] border border-slate-200 bg-white text-[#14213D] shadow-2xs transition hover:bg-slate-50"
           >
             <ArrowLeft className="h-4 w-4" />
-          </Link>
+          </button>
           <div className="min-w-0">
             <h1 className="truncate text-lg font-bold leading-tight text-[#14213D] sm:text-xl">
               {booking.bookingCode}
@@ -345,6 +414,14 @@ export function CustomerBookingDetailPage() {
         )}
 
         {timelineIdx >= 0 && <Stepper steps={TIMELINE_STEPS} currentStep={timelineIdx} />}
+
+        {booking.status === 'STARTED' && booking.actualStartTime && (
+          <TripElapsedBadge
+            actualStartTime={booking.actualStartTime}
+            tripType={booking.tripType}
+            bookedHours={booking.bookedHours}
+          />
+        )}
 
         {booking.otpCode && ['CONFIRMED', 'ACCEPTED', 'STARTED'].includes(booking.status) && (
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-[10px] border border-[#14213D]/20 bg-[#F6F7F9] p-3.5">
@@ -460,29 +537,36 @@ export function CustomerBookingDetailPage() {
       <div className="grid gap-4 lg:grid-cols-2">
         <Card className="space-y-3 rounded-[12px] border-slate-200/90 shadow-xs">
           <h2 className="text-base font-bold text-[#14213D]">Driver &amp; Route</h2>
-          <div className="flex items-center gap-3">
-            <Avatar
-              name={booking.driver?.name}
-              src={getPrivateUploadUrl(booking.driver?.photoPath)}
-              size="lg"
-            />
-            <div>
-              <p className="flex items-center gap-1 font-semibold text-[#14213D]">
-                <span>{booking.driver?.name}</span>
-                <ShieldCheck className="h-4 w-4 text-[#1E7F4F]" />
-              </p>
-              {booking.driver?.phone ? (
-                <a
-                  href={`tel:${booking.driver.phone}`}
-                  className="mt-0.5 inline-flex items-center gap-1 text-sm font-medium text-[#1E7F4F] underline-offset-2 hover:underline"
-                >
-                  <Phone className="h-3.5 w-3.5" />
-                  {booking.driver.phone} • Licence Verified
-                </a>
-              ) : booking.status === 'PENDING_PAYMENT' ? (
-                <p className="text-xs text-slate-500">Driver phone unlocks after advance payment.</p>
-              ) : null}
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex min-w-0 items-center gap-3">
+              <Avatar
+                name={booking.driver?.name}
+                src={getPrivateUploadUrl(booking.driver?.photoPath)}
+                size="lg"
+              />
+              <div className="min-w-0">
+                <p className="flex items-center gap-1 font-semibold text-[#14213D]">
+                  <span className="truncate">{booking.driver?.name}</span>
+                  <ShieldCheck className="h-4 w-4 shrink-0 text-[#1E7F4F]" />
+                </p>
+                {booking.driver?.phone ? (
+                  <p className="mt-0.5 text-xs font-medium text-[#1E7F4F]">
+                    {booking.driver.phone} • Licence Verified
+                  </p>
+                ) : booking.status === 'PENDING_PAYMENT' ? (
+                  <p className="text-xs text-slate-500">Driver phone unlocks after advance payment.</p>
+                ) : null}
+              </div>
             </div>
+            {booking.driver?.phone && (
+              <a
+                href={`tel:${booking.driver.phone}`}
+                className="inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-[10px] bg-[#1E7F4F] px-3 py-1.5 text-xs font-bold text-white shadow-2xs transition hover:bg-[#17663f]"
+              >
+                <Phone className="h-3.5 w-3.5" />
+                Call Driver
+              </a>
+            )}
           </div>
 
           <div className="flex items-stretch gap-2.5 rounded-[10px] bg-[#F6F7F9] p-3 text-xs">
@@ -518,8 +602,14 @@ export function CustomerBookingDetailPage() {
           )}
 
           {canCancel && (
-            <Button variant="danger" size="sm" onClick={() => setCancelOpen(true)}>
-              Cancel Booking
+            <Button
+              variant={booking.status === 'PENDING_PAYMENT' ? 'danger' : 'outline'}
+              size="sm"
+              onClick={() => setCancelOpen(true)}
+            >
+              {booking.status === 'PENDING_PAYMENT'
+                ? 'Discard Booking'
+                : 'Need to Cancel? Contact Admin'}
             </Button>
           )}
         </Card>
@@ -667,20 +757,37 @@ export function CustomerBookingDetailPage() {
         </Card>
       )}
 
-      <BottomSheet open={cancelOpen} onClose={() => setCancelOpen(false)} title="Cancel Booking">
+      <BottomSheet
+        open={cancelOpen}
+        onClose={() => setCancelOpen(false)}
+        title={
+          booking.status === 'PENDING_PAYMENT'
+            ? 'Discard Unpaid Booking'
+            : 'Request Admin Cancellation'
+        }
+      >
         <div className="space-y-4">
-          <p className="text-sm text-slate-700">
-            Estimated refund:{' '}
-            <span className="font-bold tabular-nums text-[#14213D]">
-              {formatInr(estimatedRefund)}
-            </span>{' '}
-            (free cancellation up to {freeCancelHours}h before pickup).
-          </p>
+          {booking.status === 'PENDING_PAYMENT' ? (
+            <p className="text-sm text-slate-700">
+              Advance payment is not completed yet. You can discard this booking draft now.
+            </p>
+          ) : (
+            <div className="space-y-1.5 rounded-[10px] border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
+              <p className="font-semibold">
+                Confirmed driver bookings cannot be cancelled directly.
+              </p>
+              <p>
+                Submit your reason to alert Jana Admin, or speak with support. Refund eligibility:{' '}
+                <span className="font-bold tabular-nums">{formatInr(estimatedRefund)}</span> (up to{' '}
+                {freeCancelHours}h before pickup).
+              </p>
+            </div>
+          )}
           <Input
             label="Reason"
             value={cancelReason}
             onChange={(e) => setCancelReason(e.target.value)}
-            placeholder="Plans changed"
+            placeholder="Share reason for cancellation..."
           />
           <div className="flex justify-end gap-2">
             <Button variant="outline" onClick={() => setCancelOpen(false)}>
@@ -691,7 +798,7 @@ export function CustomerBookingDetailPage() {
               disabled={cancelReason.trim().length < 3 || cancelMutation.isPending}
               onClick={() => cancelMutation.mutate()}
             >
-              Confirm Cancel
+              {booking.status === 'PENDING_PAYMENT' ? 'Discard Draft' : 'Send Request to Admin'}
             </Button>
           </div>
         </div>

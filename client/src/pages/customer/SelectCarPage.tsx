@@ -56,7 +56,7 @@ export function SelectCarPage() {
   const [time, setTime] = useState(rideState.travelTime || initialSchedule.time);
   const [expectedHours, setExpectedHours] = useState<number>(rideState.expectedHours || 4);
   const [selectedCarId, setSelectedCarId] = useState('');
-  const [sortBy, setSortBy] = useState<'best_match' | 'nearest' | 'cheapest'>('best_match');
+  const [sortBy, setSortBy] = useState<'best_match' | 'nearest' | 'cheapest'>('nearest');
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [maxTotalRupees, setMaxTotalRupees] = useState<number | ''>('');
   const [maxDistanceKm, setMaxDistanceKm] = useState<number | ''>('');
@@ -133,6 +133,8 @@ export function SelectCarPage() {
       'select-car-drivers',
       pickupLat,
       pickupLng,
+      dropLat,
+      dropLng,
       apiTripType,
       expectedHours,
       startIso,
@@ -149,6 +151,9 @@ export function SelectCarPage() {
           params: {
             lat: pickupLat,
             lng: pickupLng,
+            ...(hasValidCoords(rideState.destinationCoordinates)
+              ? { dropLat, dropLng }
+              : {}),
             tripType: apiTripType,
             startTime: startIso,
             expectedHours: apiTripType === 'hourly' ? expectedHours : apiTripType === 'round' ? 4 : 2,
@@ -244,8 +249,12 @@ export function SelectCarPage() {
     },
     onSuccess: (created) => {
       setReviewDriver(null);
-      showToast('Booking created. Complete advance payment to confirm.', 'success');
-      navigate(`/customer/bookings/${created._id}`);
+      navigate(`/customer/bookings/${created._id}`, {
+        state: {
+          returnTo: '/customer/select-car',
+          returnState: rideState,
+        },
+      });
     },
     onError: (err) => setBookingError(extractApiError(err)),
   });
@@ -419,12 +428,19 @@ export function SelectCarPage() {
               onChange={(e) => setSortBy(e.target.value as 'best_match' | 'nearest' | 'cheapest')}
               className="h-8 shrink-0 rounded-[8px] border border-slate-200 bg-white px-2.5 text-xs font-semibold text-[#14213D] shadow-xs"
             >
-              <option value="best_match">Best Match</option>
               <option value="nearest">Nearest</option>
               <option value="cheapest">Cheapest</option>
+              <option value="best_match">Best Match</option>
             </select>
           </div>
         </div>
+
+        {drivers[0]?.expandedSearch && (
+          <div className="rounded-[10px] border border-[#F4B400]/50 bg-[#FFF9E6] px-3 py-2 text-xs font-medium text-[#14213D]">
+            No drivers available nearby — showing closest drivers within{' '}
+            <span className="font-bold">{drivers[0].appliedRadiusKm ?? 50} km</span>.
+          </div>
+        )}
 
         {error && <ErrorAlert message={extractApiError(error)} />}
 
@@ -545,6 +561,14 @@ export function SelectCarPage() {
                       </p>
                     </div>
                   </div>
+
+                  <p className="text-[11px] font-medium text-slate-500">
+                    {apiTripType === 'hourly'
+                      ? `${d.billedHours}h minimum • Dynamic extra hours from Start OTP`
+                      : d.billableKm && d.billableKm > 0
+                        ? `${d.billableKm} km route fare • Fixed price, no extra charge`
+                        : 'Fixed route price • No extra charge'}
+                  </p>
 
                   <Button
                     type="button"
