@@ -27,6 +27,8 @@ export const adminCreateDriverSchema = z.object({
   upiId: z.string().trim().min(3).default('driver@okaxis'),
   singleTripChargeRupees: z.coerce.number().min(0).default(500),
   roundTripChargeRupees: z.coerce.number().min(0).default(900),
+  perKmRateRupees: z.coerce.number().min(0).max(500).optional(),
+  hourlyRateRupees: z.coerce.number().min(0).max(10000).optional(),
 });
 
 export const adminRejectDriverSchema = z.object({
@@ -49,6 +51,7 @@ export const adminUpdateSettingsSchema = z.object({
   hourlyRatePaise: z.coerce.number().min(1000).optional(),
   minimumHours: z.coerce.number().min(1).max(24).optional(),
   extraHourRatePaise: z.coerce.number().min(0).optional(),
+  perKmRatePaise: z.coerce.number().min(0).max(50000).optional(),
   advancePercent: z.coerce.number().min(10).max(20).optional(),
   driverResponseMinutes: z.coerce.number().min(1).max(60).optional(),
   freeCancelHoursBeforePickup: z.coerce.number().min(0).max(48).optional(),
@@ -73,5 +76,19 @@ export const adminUpdateDriverSchema = z.object({
   upiId: z.string().trim().min(3).optional(),
   singleTripChargeRupees: z.coerce.number().min(0).max(50000).optional(),
   roundTripChargeRupees: z.coerce.number().min(0).max(50000).optional(),
+  perKmRateRupees: z.coerce.number().min(0).max(500).optional(),
+  hourlyRateRupees: z.coerce.number().min(0).max(10000).optional(),
   licenceExpiry: z.string().optional(),
+});
+
+export const adminProcessPayoutRequestSchema = z.object({
+  mode: z.enum(SETTLEMENT_MODES).optional(),
+  amountRupees: z.coerce.number().positive().optional(),
+  reference: z.string().trim().min(3, 'Settlement reference / UTR is required'),
+  settledDate: z.string().optional(),
+  note: z.string().trim().max(240).optional(),
+});
+
+export const adminRejectPayoutRequestSchema = z.object({
+  reason: z.string().trim().min(3, 'Rejection reason is required').max(240),
 });

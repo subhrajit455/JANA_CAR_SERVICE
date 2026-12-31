@@ -65,3 +65,19 @@ export async function markRefundDone(req: Request, res: Response): Promise<Respo
   );
   return sendSuccess(res, payment);
 }
+
+export async function retryRefund(req: Request, res: Response): Promise<Response> {
+  const payment = await paymentService.retryRefundByAdmin(
+    req.user!.userId,
+    String(req.params.paymentId),
+  );
+  return sendSuccess(res, payment);
+}
+
+export async function verifyByAdmin(req: Request, res: Response): Promise<Response> {
+  const result = await paymentService.verifyPaymentByAdmin(
+    req.user!.userId,
+    String(req.params.paymentId),
+  );
+  return sendSuccess(res, result);
+}

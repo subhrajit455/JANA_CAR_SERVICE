@@ -8,6 +8,7 @@ import {
   CreditCard,
   FileCheck2,
   History,
+  Landmark,
   Mail,
   MapPin,
   Phone,
@@ -31,7 +32,6 @@ import {
   Input,
   LoadingSpinner,
   Modal,
-  NumberPlate,
   Select,
   StatusBadge,
 } from '@/components/ui/Primitives';
@@ -74,6 +74,35 @@ interface DriverDetailPayload {
 
 type TabKey = 'overview' | 'documents' | 'trips' | 'ledger' | 'history';
 
+function formatUniqueAddress(address: DriverProfile['address']): string {
+  const parts = [
+    address.house,
+    address.street,
+    address.area,
+    address.city,
+    address.district,
+    address.state,
+  ]
+    .map((p) => (p ?? '').trim())
+    .filter(Boolean);
+
+  const unique: string[] = [];
+  for (const part of parts) {
+    if (!unique.some((u) => u.toLowerCase() === part.toLowerCase())) {
+      unique.push(part);
+    }
+  }
+  return address.pinCode ? `${unique.join(', ')} — ${address.pinCode}` : unique.join(', ');
+}
+
+function formatAuditPairs(details?: Record<string, unknown>): Array<[string, string]> {
+  if (!details) return [];
+  return Object.entries(details)
+    .filter(([, v]) => v !== undefined && v !== null && v !== '')
+    .slice(0, 6)
+    .map(([k, v]) => [k, typeof v === 'object' ? JSON.stringify(v) : String(v)]);
+}
+
 export function AdminDriverDetailPage() {
   const { driverId } = useParams<{ driverId: string }>();
   const queryClient = useQueryClient();
@@ -88,6 +117,8 @@ export function AdminDriverDetailPage() {
   const [upiId, setUpiId] = useState('');
   const [singleRupees, setSingleRupees] = useState('');
   const [roundRupees, setRoundRupees] = useState('');
+  const [perKmRupees, setPerKmRupees] = useState('');
+  const [hourlyRupees, setHourlyRupees] = useState('');
   const [licenceExpiry, setLicenceExpiry] = useState('');
 
   // Settlement form
@@ -114,6 +145,10 @@ export function AdminDriverDetailPage() {
       setUpiId(data.profile.upiId);
       setSingleRupees(String(data.profile.singleTripChargePaise / 100));
       setRoundRupees(String(data.profile.roundTripChargePaise / 100));
+      setPerKmRupees(String((data.profile.perKmRatePaise ?? 0) / 100));
+      setHourlyRupees(
+        data.profile.hourlyRatePaise ? String(data.profile.hourlyRatePaise / 100) : '',
+      );
       setLicenceExpiry(data.profile.licenceExpiry.slice(0, 10));
       setDirection(data.netDuePaise >= 0 ? 'admin_to_driver' : 'driver_to_admin');
       setSettleAmount(String(Math.abs(data.netDuePaise / 100) || ''));
@@ -178,6 +213,10 @@ export function AdminDriverDetailPage() {
         upiId,
         singleTripChargeRupees: Number(singleRupees),
         roundTripChargeRupees: Number(roundRupees),
+        perKmRateRupees: Number(perKmRupees || 0),
+        ...(hourlyRupees.trim()
+          ? { hourlyRateRupees: Number(hourlyRupees) }
+          : { hourlyRateRupees: 0 }),
         licenceExpiry,
       });
     },
@@ -218,7 +257,6 @@ export function AdminDriverDetailPage() {
   const { user, profile, netDuePaise, bookings, ledgerEntries, settlements, reviews, auditLogs } =
     data;
 
-  // Derived operational metrics
   const completedBookings = bookings.filter((b) => ['PAID', 'SETTLED'].includes(b.status));
   const cancelledBookings = bookings.filter((b) =>
     ['CANCELLED', 'REJECTED', 'REFUNDED'].includes(b.status),
@@ -323,7 +361,7 @@ export function AdminDriverDetailPage() {
       align: 'right',
       render: (e) => (
         <span className="text-xs tabular-nums">
-          {formatInr(e.advancePaise)} / {formatInr(e.markupPaise)}
+          {formatInr(e.advancePaise)} / {formatInr(e.markupPaise ?? 0)}
         </span>
       ),
     },
@@ -358,73 +396,95 @@ export function AdminDriverDetailPage() {
   ];
 
   return (
-    <div className="space-y-5">
-      {/* Breadcrumb */}
+    <div className="space-y-5 pb-8">
+      {/* Breadcrumb Bar */}
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
         <div className="flex items-center gap-2">
           <Link
             to="/admin/drivers"
-            className="inline-flex items-center gap-1.5 rounded-[6px] border border-slate-200 bg-white px-2.5 py-1.5 font-medium text-[#14213D] hover:bg-slate-50"
+            className="inline-flex min-h-[34px] items-center gap-1.5 rounded-[10px] border border-slate-200 bg-white px-3 py-1 font-semibold text-[#14213D] shadow-2xs transition hover:bg-slate-50"
           >
             <ArrowLeft className="h-3.5 w-3.5" />
             All Drivers
           </Link>
           <span>/</span>
-          <span className="font-semibold text-[#14213D]">{user.name}</span>
+          <span className="font-bold text-[#14213D]">{user.name}</span>
         </div>
-        <span className="font-mono text-[11px] text-slate-400">ID: {driverId}</span>
+        <span className="rounded-full bg-slate-200/70 px-2.5 py-0.5 font-mono text-[11px] font-medium text-slate-600">
+          ID: {driverId?.slice(-8)}
+        </span>
       </div>
 
       {errorMsg && <ErrorAlert message={errorMsg} />}
 
-      {/* Professional Profile Hero Banner */}
-      <Card className="overflow-hidden p-0">
-        <div className="bg-[#14213D] px-5 py-4 text-white">
-          <div className="flex flex-wrap items-center justify-between gap-4">
-            <div className="flex items-center gap-4">
-              <Avatar
-                name={user.name}
-                src={getPrivateUploadUrl(profile.photoPath)}
-                size="lg"
-                className="border-2 border-[#F4B400]"
-              />
-              <div className="space-y-1">
+      {/* Executive Light Hero Profile Card */}
+      <Card className="overflow-hidden rounded-[18px] border-slate-200/90 p-0 shadow-xs">
+        <div className="h-1.5 w-full bg-gradient-to-r from-[#14213D] via-[#F4B400] to-[#1E7F4F]" />
+        <div className="p-4 sm:p-6">
+          <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
+            <div className="flex min-w-0 items-start gap-4 sm:items-center">
+              <div className="relative shrink-0">
+                <Avatar
+                  name={user.name}
+                  src={getPrivateUploadUrl(profile.photoPath)}
+                  size="lg"
+                  className="h-16 w-16 ring-2 ring-[#F4B400]/60 shadow-xs"
+                />
+                {profile.status === 'approved' && (
+                  <span
+                    title={profile.isOnline ? 'Online now' : 'Offline'}
+                    className={`absolute bottom-0 right-0 h-4 w-4 rounded-full border-2 border-white ${
+                      profile.isOnline ? 'bg-[#1E7F4F]' : 'bg-slate-400'
+                    }`}
+                  />
+                )}
+              </div>
+
+              <div className="min-w-0 space-y-1.5">
                 <div className="flex flex-wrap items-center gap-2">
-                  <h1 className="text-xl font-bold text-white sm:text-2xl">{user.name}</h1>
+                  <h1 className="truncate text-xl font-extrabold tracking-tight text-[#14213D] sm:text-2xl">
+                    {user.name}
+                  </h1>
                   <StatusBadge status={profile.status} />
                   {profile.status === 'approved' && (
                     <span
-                      className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-semibold ${
+                      className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
                         profile.isOnline
-                          ? 'bg-[#1E7F4F] text-white'
-                          : 'bg-white/15 text-white/80'
+                          ? 'border border-[#1E7F4F]/20 bg-[#ECFDF5] text-[#1E7F4F]'
+                          : 'border border-slate-200 bg-slate-100 text-slate-600'
                       }`}
                     >
                       <span
-                        className={`h-2 w-2 rounded-full ${
-                          profile.isOnline ? 'bg-emerald-300' : 'bg-slate-400'
+                        className={`h-1.5 w-1.5 rounded-full ${
+                          profile.isOnline ? 'bg-[#1E7F4F]' : 'bg-slate-400'
                         }`}
                       />
-                      {profile.isOnline ? 'Online' : 'Offline'}
+                      {profile.isOnline ? 'Online Now' : 'Offline'}
                     </span>
                   )}
                 </div>
 
-                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-white/80">
-                  <a href={`tel:${user.phone}`} className="inline-flex items-center gap-1 hover:text-white">
-                    <Phone className="h-3.5 w-3.5 text-[#F4B400]" />
+                <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600">
+                  <a
+                    href={`tel:${user.phone}`}
+                    className="inline-flex items-center gap-1.5 rounded-[8px] border border-slate-200 bg-[#F6F7F9] px-2.5 py-1 font-semibold text-[#14213D] transition hover:bg-slate-200/70"
+                  >
+                    <Phone className="h-3.5 w-3.5 text-[#1E7F4F]" />
                     {user.phone}
                   </a>
-                  <a href={`mailto:${user.email}`} className="inline-flex items-center gap-1 hover:text-white">
-                    <Mail className="h-3.5 w-3.5 text-[#F4B400]" />
+                  <a
+                    href={`mailto:${user.email}`}
+                    className="inline-flex items-center gap-1.5 rounded-[8px] border border-slate-200 bg-[#F6F7F9] px-2.5 py-1 font-medium text-slate-700 transition hover:bg-slate-200/70"
+                  >
+                    <Mail className="h-3.5 w-3.5 text-slate-500" />
                     {user.email}
                   </a>
-                  <span className="inline-flex items-center gap-1">
-                    <MapPin className="h-3.5 w-3.5 text-[#F4B400]" />
+                  <span className="inline-flex items-center gap-1 px-1 text-slate-500">
+                    <MapPin className="h-3.5 w-3.5 text-[#14213D]" />
                     {profile.address.area}, {profile.address.city}
                   </span>
-                  <span className="inline-flex items-center gap-1">
-                    <Calendar className="h-3.5 w-3.5 text-[#F4B400]" />
+                  <span className="inline-flex items-center gap-1 px-1 text-slate-500">
+                    <Calendar className="h-3.5 w-3.5 text-slate-400" />
                     Joined {formatDate(user.createdAt)}
                   </span>
                 </div>
@@ -469,30 +529,36 @@ export function AdminDriverDetailPage() {
           </div>
         </div>
 
-        {/* 4-column KPI strip inside hero */}
-        <div className="grid divide-y divide-slate-100 bg-white sm:grid-cols-2 sm:divide-x sm:divide-y-0 lg:grid-cols-4">
+        {/* 4-column KPI strip */}
+        <div className="grid grid-cols-2 divide-x divide-y divide-slate-100 border-t border-slate-100 bg-[#F8FAFC] lg:grid-cols-4 lg:divide-y-0">
           <div className="p-4">
-            <p className="text-xs font-medium text-slate-500">Trips &amp; Completion</p>
-            <p className="mt-1 text-xl font-bold tabular-nums text-[#14213D]">
+            <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+              Trips &amp; Completion
+            </p>
+            <p className="mt-1 text-xl font-extrabold tabular-nums text-[#14213D]">
               {bookings.length}{' '}
-              <span className="text-xs font-normal text-slate-500">
+              <span className="text-xs font-medium text-slate-500">
                 ({completedBookings.length} paid • {cancelledBookings.length} closed)
               </span>
             </p>
           </div>
           <div className="p-4">
-            <p className="text-xs font-medium text-slate-500">Total Trip Earnings</p>
-            <p className="mt-1 text-xl font-bold tabular-nums text-[#14213D]">
+            <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+              Trip Earnings
+            </p>
+            <p className="mt-1 text-xl font-extrabold tabular-nums text-[#14213D]">
               {formatInr(totalEarningsPaise)}
             </p>
-            <p className="text-[11px] text-slate-500 tabular-nums">
+            <p className="text-[11px] font-medium tabular-nums text-slate-500">
               Settled: {formatInr(totalSettledPaise)}
             </p>
           </div>
           <div className="p-4">
-            <p className="text-xs font-medium text-slate-500">Net Settlement Balance</p>
+            <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+              Net Settlement Due
+            </p>
             <p
-              className={`mt-1 text-xl font-bold tabular-nums ${
+              className={`mt-1 text-xl font-extrabold tabular-nums ${
                 netDuePaise > 0
                   ? 'text-[#1E7F4F]'
                   : netDuePaise < 0
@@ -502,7 +568,7 @@ export function AdminDriverDetailPage() {
             >
               {formatInr(Math.abs(netDuePaise))}
             </p>
-            <p className="text-[11px] text-slate-500">
+            <p className="text-[11px] font-medium text-slate-500">
               {netDuePaise > 0
                 ? 'Admin owes Driver'
                 : netDuePaise < 0
@@ -511,32 +577,36 @@ export function AdminDriverDetailPage() {
             </p>
           </div>
           <div className="p-4">
-            <p className="text-xs font-medium text-slate-500">Rating &amp; Compliance</p>
+            <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+              Rating &amp; Licence
+            </p>
             <div className="mt-1 flex items-center gap-2">
-              <span className="inline-flex items-center gap-1 text-xl font-bold tabular-nums text-[#14213D]">
+              <span className="inline-flex items-center gap-1 text-xl font-extrabold tabular-nums text-[#14213D]">
                 <Star className="h-4 w-4 fill-[#F4B400] text-[#F4B400]" />
                 {profile.ratingAvg > 0 ? profile.ratingAvg.toFixed(1) : 'New'}
               </span>
-              <span className="text-xs text-slate-500">({profile.ratingCount} reviews)</span>
+              <span className="text-xs text-slate-500">({profile.ratingCount})</span>
             </div>
-            <p className="text-[11px] text-slate-500">
-              {docsUploadedCount}/3 KYC Docs • Licence{' '}
-              {licenceDaysLeft > 0 ? `valid (${licenceDaysLeft}d)` : 'expired'}
+            <p className="text-[11px] font-medium text-slate-500">
+              {docsUploadedCount}/3 KYC Docs •{' '}
+              <span className={licenceDaysLeft > 0 ? 'text-[#1E7F4F]' : 'text-[#B3261E]'}>
+                {licenceDaysLeft > 0 ? `Valid (${licenceDaysLeft}d)` : 'Expired'}
+              </span>
             </p>
           </div>
         </div>
       </Card>
 
-      {/* Navigation Tabs */}
-      <div className="flex gap-1 overflow-x-auto rounded-[8px] border border-slate-200 bg-white p-1">
+      {/* Pill Navigation Tabs */}
+      <div className="flex gap-1.5 overflow-x-auto rounded-[14px] border border-slate-200/90 bg-white p-1.5 shadow-2xs">
         {tabs.map((t) => (
           <button
             key={t.key}
             type="button"
             onClick={() => setTab(t.key)}
-            className={`inline-flex min-h-[40px] items-center gap-2 whitespace-nowrap rounded-[6px] px-3.5 py-2 text-xs font-semibold transition-colors sm:text-sm ${
+            className={`inline-flex min-h-[40px] items-center gap-2 whitespace-nowrap rounded-[10px] px-3.5 py-2 text-xs font-bold transition-colors sm:text-sm ${
               tab === t.key
-                ? 'bg-[#14213D] text-white'
+                ? 'bg-[#14213D] text-white shadow-2xs'
                 : 'text-slate-600 hover:bg-slate-100 hover:text-[#14213D]'
             }`}
           >
@@ -550,80 +620,136 @@ export function AdminDriverDetailPage() {
       {tab === 'overview' && (
         <div className="grid gap-5 lg:grid-cols-3">
           <div className="space-y-5 lg:col-span-2">
-            <Card className="space-y-4">
-              <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+            <Card className="space-y-4 rounded-[16px] border-slate-200/90 p-5">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
                 <h2 className="text-base font-bold text-[#14213D]">Personal &amp; KYC Identity</h2>
-                <NumberPlate value={profile.licenceNumber} />
+                <span className="inline-flex items-center gap-1.5 rounded-[8px] border border-slate-200 bg-[#F6F7F9] px-2.5 py-1 font-mono text-xs font-bold text-[#14213D]">
+                  <span className="rounded bg-[#14213D] px-1.5 py-0.5 font-sans text-[10px] font-extrabold text-[#F4B400]">
+                    DL
+                  </span>
+                  {profile.licenceNumber}
+                </span>
               </div>
 
               <dl className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                <div className="rounded-[8px] bg-[#F6F7F9] p-3">
-                  <dt className="text-[11px] font-medium uppercase text-slate-500">Date of Birth</dt>
-                  <dd className="mt-0.5 text-sm font-semibold text-[#14213D]">
+                <div className="rounded-[12px] border border-slate-100 bg-[#F6F7F9] p-3">
+                  <dt className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                    Date of Birth
+                  </dt>
+                  <dd className="mt-1 text-sm font-bold text-[#14213D]">
                     {formatDate(profile.dob)}
                   </dd>
                 </div>
-                <div className="rounded-[8px] bg-[#F6F7F9] p-3">
-                  <dt className="text-[11px] font-medium uppercase text-slate-500">Aadhaar (Masked)</dt>
-                  <dd className="mt-0.5 font-mono text-sm font-semibold text-[#14213D]">
+                <div className="rounded-[12px] border border-slate-100 bg-[#F6F7F9] p-3">
+                  <dt className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                    Aadhaar (Masked)
+                  </dt>
+                  <dd className="mt-1 font-mono text-sm font-bold text-[#14213D]">
                     {profile.aadhaarMasked}
                   </dd>
                 </div>
-                <div className="rounded-[8px] bg-[#F6F7F9] p-3">
-                  <dt className="text-[11px] font-medium uppercase text-slate-500">PAN (Masked)</dt>
-                  <dd className="mt-0.5 font-mono text-sm font-semibold text-[#14213D]">
+                <div className="rounded-[12px] border border-slate-100 bg-[#F6F7F9] p-3">
+                  <dt className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                    PAN (Masked)
+                  </dt>
+                  <dd className="mt-1 font-mono text-sm font-bold text-[#14213D]">
                     {profile.panMasked}
                   </dd>
                 </div>
-                <div className="rounded-[8px] bg-[#F6F7F9] p-3">
-                  <dt className="text-[11px] font-medium uppercase text-slate-500">Licence Expiry</dt>
+                <div className="rounded-[12px] border border-slate-100 bg-[#F6F7F9] p-3">
+                  <dt className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                    Licence Expiry
+                  </dt>
                   <dd
-                    className={`mt-0.5 text-sm font-semibold ${
+                    className={`mt-1 text-sm font-bold ${
                       licenceDaysLeft > 30 ? 'text-[#1E7F4F]' : 'text-[#B3261E]'
                     }`}
                   >
                     {formatDate(profile.licenceExpiry)}
                   </dd>
                 </div>
-                <div className="rounded-[8px] bg-[#F6F7F9] p-3">
-                  <dt className="text-[11px] font-medium uppercase text-slate-500">Payout UPI ID</dt>
-                  <dd className="mt-0.5 font-mono text-sm font-semibold text-[#14213D]">
+                <div className="rounded-[12px] border border-slate-100 bg-[#F6F7F9] p-3">
+                  <dt className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                    Payout UPI ID
+                  </dt>
+                  <dd className="mt-1 truncate font-mono text-sm font-bold text-[#14213D]">
                     {profile.upiId}
                   </dd>
                 </div>
-                <div className="rounded-[8px] bg-[#F6F7F9] p-3">
-                  <dt className="text-[11px] font-medium uppercase text-slate-500">Password State</dt>
-                  <dd className="mt-0.5 text-sm font-semibold text-[#14213D]">
-                    {user.mustChangePassword ? 'Temp Password Active' : 'Driver Configured'}
+                <div className="rounded-[12px] border border-slate-100 bg-[#F6F7F9] p-3">
+                  <dt className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                    Password State
+                  </dt>
+                  <dd className="mt-1 text-sm font-bold text-[#14213D]">
+                    {user.mustChangePassword ? 'Temp Password' : 'Configured'}
                   </dd>
                 </div>
               </dl>
 
               {profile.rejectionReason && (
-                <div className="flex items-start gap-2 rounded-[8px] border border-[#B3261E]/30 bg-[#B3261E]/10 p-3 text-xs text-[#B3261E]">
+                <div className="flex items-start gap-2 rounded-[12px] border border-[#B3261E]/30 bg-[#B3261E]/10 p-3 text-xs text-[#B3261E]">
                   <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" />
                   <div>
-                    <p className="font-semibold">Rejection Reason</p>
+                    <p className="font-bold">Rejection Reason</p>
                     <p>{profile.rejectionReason}</p>
                   </div>
                 </div>
               )}
             </Card>
 
-            <Card className="space-y-3">
-              <div className="flex items-center justify-between">
-                <h2 className="text-base font-bold text-[#14213D]">Residential Address &amp; Map</h2>
-                <span className="font-mono text-xs text-slate-500">
+            {/* Saved Bank Account Card */}
+            <Card className="space-y-3 rounded-[16px] border-slate-200/90 p-5">
+              <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+                <div className="flex items-center gap-2">
+                  <Landmark className="h-4 w-4 text-[#1E7F4F]" />
+                  <h2 className="text-base font-bold text-[#14213D]">Bank Account &amp; Payout Destination</h2>
+                </div>
+                <span className="font-mono text-xs font-semibold text-slate-500">{profile.upiId}</span>
+              </div>
+
+              {profile.bankDetails?.accountNumberMasked ? (
+                <dl className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4 text-xs">
+                  <div className="rounded-[12px] border border-slate-100 bg-[#F6F7F9] p-3">
+                    <dt className="text-[11px] font-semibold uppercase text-slate-500">Holder Name</dt>
+                    <dd className="mt-1 font-bold text-[#14213D]">
+                      {profile.bankDetails.accountHolderName}
+                    </dd>
+                  </div>
+                  <div className="rounded-[12px] border border-slate-100 bg-[#F6F7F9] p-3">
+                    <dt className="text-[11px] font-semibold uppercase text-slate-500">Bank</dt>
+                    <dd className="mt-1 font-bold text-[#14213D]">{profile.bankDetails.bankName}</dd>
+                  </div>
+                  <div className="rounded-[12px] border border-slate-100 bg-[#F6F7F9] p-3">
+                    <dt className="text-[11px] font-semibold uppercase text-slate-500">Account No.</dt>
+                    <dd className="mt-1 font-mono font-bold text-[#14213D]">
+                      {profile.bankDetails.accountNumberMasked}
+                    </dd>
+                  </div>
+                  <div className="rounded-[12px] border border-slate-100 bg-[#F6F7F9] p-3">
+                    <dt className="text-[11px] font-semibold uppercase text-slate-500">IFSC Code</dt>
+                    <dd className="mt-1 font-mono font-bold text-[#14213D]">
+                      {profile.bankDetails.ifscCode}
+                    </dd>
+                  </div>
+                </dl>
+              ) : (
+                <p className="rounded-[12px] border border-dashed border-slate-200 bg-[#F6F7F9] p-3.5 text-xs text-slate-600">
+                  No bank account added by driver yet. UPI settlements go to{' '}
+                  <span className="font-mono font-bold text-[#14213D]">{profile.upiId}</span>.
+                </p>
+              )}
+            </Card>
+
+            <Card className="space-y-3 rounded-[16px] border-slate-200/90 p-5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-base font-bold text-[#14213D]">Residential Address &amp; Live Base</h2>
+                <span className="rounded-full bg-[#F6F7F9] px-2.5 py-0.5 font-mono text-[11px] font-medium text-slate-500">
                   {profile.location.coordinates[1].toFixed(4)},{' '}
                   {profile.location.coordinates[0].toFixed(4)}
                 </span>
               </div>
-              <p className="text-sm text-slate-700">
-                {profile.address.house}, {profile.address.street}, {profile.address.area},{' '}
-                {profile.address.city}, {profile.address.district}, {profile.address.state} —{' '}
-                <span className="font-mono font-semibold text-[#14213D]">
-                  {profile.address.pinCode}
-                </span>
+              <p className="text-sm font-medium text-slate-700">
+                {formatUniqueAddress(profile.address)}
               </p>
               <MapPicker
                 lat={profile.location.coordinates[1]}
@@ -636,7 +762,7 @@ export function AdminDriverDetailPage() {
 
           {/* Right Rail: Compliance Checklist + Admin Rate Editor */}
           <div className="space-y-5">
-            <Card className="space-y-3">
+            <Card className="space-y-3 rounded-[16px] border-slate-200/90 p-5">
               <h2 className="text-base font-bold text-[#14213D]">Verification Checklist</h2>
               <ul className="space-y-2.5 text-xs">
                 <li className="flex items-center justify-between">
@@ -652,12 +778,12 @@ export function AdminDriverDetailPage() {
                 </li>
                 <li className="flex items-center justify-between">
                   <span className="text-slate-600">KYC Files Uploaded</span>
-                  <span className="font-semibold text-[#14213D]">{docsUploadedCount} / 3</span>
+                  <span className="font-bold text-[#14213D]">{docsUploadedCount} / 3</span>
                 </li>
                 <li className="flex items-center justify-between">
                   <span className="text-slate-600">Driving Licence</span>
                   <span
-                    className={`font-semibold ${
+                    className={`font-bold ${
                       licenceDaysLeft > 0 ? 'text-[#1E7F4F]' : 'text-[#B3261E]'
                     }`}
                   >
@@ -668,21 +794,22 @@ export function AdminDriverDetailPage() {
               <Button
                 size="sm"
                 variant="outline"
-                className="w-full"
+                className="w-full rounded-[10px]"
                 onClick={() => setTab('documents')}
               >
                 Preview All 4 Documents
               </Button>
             </Card>
 
-            <Card className="space-y-4">
+            <Card className="space-y-4 rounded-[16px] border-slate-200/90 p-5">
               <div className="flex items-center gap-2">
                 <CreditCard className="h-4 w-4 text-[#14213D]" />
-                <h2 className="text-base font-bold text-[#14213D]">Trip Charges &amp; UPI</h2>
+                <h2 className="text-base font-bold text-[#14213D]">Pricing, UPI &amp; Expiry</h2>
               </div>
               <p className="text-xs text-slate-500">
-                Changes are logged in Update History. Confirmed bookings stay price-locked.
+                Changes are audit-logged. Existing confirmed bookings stay price-locked.
               </p>
+
               <div className="space-y-3">
                 <Input label="UPI ID" value={upiId} onChange={(e) => setUpiId(e.target.value)} />
                 <Input
@@ -693,21 +820,38 @@ export function AdminDriverDetailPage() {
                 />
                 <div className="grid grid-cols-2 gap-2">
                   <Input
-                    label="Single Trip (₹)"
+                    label="One-Way Base (₹)"
                     type="number"
+                    min={0}
                     value={singleRupees}
                     onChange={(e) => setSingleRupees(e.target.value)}
                   />
                   <Input
-                    label="Round Trip (₹)"
+                    label="Round-Trip Base (₹)"
                     type="number"
+                    min={0}
                     value={roundRupees}
                     onChange={(e) => setRoundRupees(e.target.value)}
+                  />
+                  <Input
+                    label="Per-KM Rate (₹/km)"
+                    type="number"
+                    min={0}
+                    value={perKmRupees}
+                    onChange={(e) => setPerKmRupees(e.target.value)}
+                  />
+                  <Input
+                    label="Hourly (₹/hr)"
+                    type="number"
+                    min={0}
+                    placeholder="Default"
+                    value={hourlyRupees}
+                    onChange={(e) => setHourlyRupees(e.target.value)}
                   />
                 </div>
               </div>
               <Button
-                className="w-full"
+                className="min-h-[44px] w-full rounded-[12px] font-bold"
                 disabled={updateDriverMutation.isPending}
                 onClick={() => updateDriverMutation.mutate()}
               >
@@ -716,14 +860,12 @@ export function AdminDriverDetailPage() {
             </Card>
 
             {auditLogs[0] && (
-              <Card className="space-y-2 bg-[#F6F7F9]">
-                <p className="flex items-center gap-1.5 text-xs font-semibold text-[#14213D]">
-                  <Clock className="h-3.5 w-3.5" />
+              <Card className="space-y-2 rounded-[16px] border-slate-200/90 bg-[#F8FAFC] p-4">
+                <p className="flex items-center gap-1.5 text-xs font-bold text-[#14213D]">
+                  <Clock className="h-3.5 w-3.5 text-slate-500" />
                   Latest Admin Activity
                 </p>
-                <p className="font-mono text-xs font-bold text-[#14213D]">
-                  {auditLogs[0].action}
-                </p>
+                <p className="font-mono text-xs font-bold text-[#14213D]">{auditLogs[0].action}</p>
                 <p className="text-[11px] text-slate-500">
                   {auditLogs[0].adminId?.name ?? 'Admin'} • {formatDateTime(auditLogs[0].createdAt)}
                 </p>
@@ -765,10 +907,37 @@ export function AdminDriverDetailPage() {
           {bookings.length === 0 ? (
             <EmptyState title="No trips yet" description="Trips assigned to this driver appear here." />
           ) : (
-            <DataTable data={bookings} columns={bookingColumns} keyExtractor={(b) => b._id} />
+            <DataTable
+              data={bookings}
+              columns={bookingColumns}
+              keyExtractor={(b) => b._id}
+              mobileCardRender={(b) => {
+                const cust = typeof b.customerId === 'object' ? b.customerId : null;
+                return (
+                  <div className="space-y-2 text-xs">
+                    <div className="flex items-center justify-between">
+                      <span className="font-mono font-bold text-[#14213D]">
+                        {b.bookingCode} • {b.tripType.toUpperCase()}
+                      </span>
+                      <StatusBadge status={b.status} />
+                    </div>
+                    <p className="font-medium text-slate-700">{cust?.name ?? 'Customer'}</p>
+                    <p className="line-clamp-1 text-slate-500">
+                      {b.pickupAddress} → {b.dropAddress}
+                    </p>
+                    <div className="flex items-center justify-between border-t border-slate-100 pt-2">
+                      <span className="text-slate-500">{formatDateTime(b.startTime)}</span>
+                      <span className="font-bold tabular-nums text-[#14213D]">
+                        {formatInr(b.driverChargePaise + b.extraChargePaise)}
+                      </span>
+                    </div>
+                  </div>
+                );
+              }}
+            />
           )}
 
-          <Card className="space-y-3">
+          <Card className="space-y-3 rounded-[16px] border-slate-200/90 p-5">
             <h2 className="text-base font-bold text-[#14213D]">Customer Reviews ({reviews.length})</h2>
             {reviews.length === 0 ? (
               <p className="text-xs text-slate-500">No reviews submitted yet.</p>
@@ -780,7 +949,10 @@ export function AdminDriverDetailPage() {
                       <span className="font-semibold text-[#14213D]">
                         {r.customerId?.name ?? 'Customer'} ({r.bookingId?.bookingCode ?? ''})
                       </span>
-                      <span className="font-bold text-[#14213D]">{r.rating}/5 ★</span>
+                      <span className="inline-flex items-center gap-1 font-bold text-[#14213D]">
+                        <Star className="h-3.5 w-3.5 fill-[#F4B400] text-[#F4B400]" />
+                        {r.rating}/5
+                      </span>
                     </div>
                     {r.comment && <p className="mt-1 text-slate-600">{r.comment}</p>}
                     <p className="mt-0.5 text-[11px] text-slate-400">{formatDateTime(r.createdAt)}</p>
@@ -796,10 +968,10 @@ export function AdminDriverDetailPage() {
       {tab === 'ledger' && (
         <div className="space-y-5">
           <div className="grid gap-4 lg:grid-cols-3">
-            <Card className="space-y-1">
+            <Card className="space-y-1.5 rounded-[16px] border-slate-200/90 p-5">
               <p className="text-xs font-medium text-slate-500">Current Net Due</p>
               <p
-                className={`text-2xl font-bold tabular-nums ${
+                className={`text-2xl font-extrabold tabular-nums ${
                   netDuePaise > 0
                     ? 'text-[#1E7F4F]'
                     : netDuePaise < 0
@@ -809,7 +981,7 @@ export function AdminDriverDetailPage() {
               >
                 {formatInr(Math.abs(netDuePaise))}
               </p>
-              <p className="text-xs text-slate-600">
+              <p className="text-xs font-medium text-slate-600">
                 {netDuePaise > 0
                   ? 'Admin owes Driver'
                   : netDuePaise < 0
@@ -818,7 +990,7 @@ export function AdminDriverDetailPage() {
               </p>
             </Card>
 
-            <Card className="space-y-3 lg:col-span-2">
+            <Card className="space-y-3 rounded-[16px] border-slate-200/90 p-5 lg:col-span-2">
               <h2 className="text-sm font-bold text-[#14213D]">
                 Record Settlement / Ledger Adjustment
               </h2>
@@ -883,11 +1055,39 @@ export function AdminDriverDetailPage() {
           {ledgerEntries.length === 0 ? (
             <EmptyState title="No ledger entries" description="Paid trips generate ledger rows here." />
           ) : (
-            <DataTable data={ledgerEntries} columns={ledgerColumns} keyExtractor={(e) => e._id} />
+            <DataTable
+              data={ledgerEntries}
+              columns={ledgerColumns}
+              keyExtractor={(e) => e._id}
+              mobileCardRender={(e) => (
+                <div className="space-y-2 text-xs">
+                  <div className="flex items-center justify-between">
+                    <span className="font-mono font-bold text-[#14213D]">
+                      {e.bookingId && typeof e.bookingId === 'object' ? e.bookingId.bookingCode : '—'}
+                    </span>
+                    <StatusBadge status={e.settled ? 'SETTLED' : 'PAID'} />
+                  </div>
+                  <p className="text-slate-600">{e.description}</p>
+                  <div className="flex items-center justify-between border-t border-slate-100 pt-2 tabular-nums">
+                    <span className="text-slate-500">
+                      Adv {formatInr(e.advancePaise)} / Mkp {formatInr(e.markupPaise ?? 0)}
+                    </span>
+                    <span
+                      className={`font-bold ${
+                        e.amountDuePaise >= 0 ? 'text-[#1E7F4F]' : 'text-[#B3261E]'
+                      }`}
+                    >
+                      {e.amountDuePaise >= 0 ? '+' : ''}
+                      {formatInr(e.amountDuePaise)}
+                    </span>
+                  </div>
+                </div>
+              )}
+            />
           )}
 
           {settlements.length > 0 && (
-            <Card className="space-y-3">
+            <Card className="space-y-3 rounded-[16px] border-slate-200/90 p-5">
               <h2 className="text-base font-bold text-[#14213D]">Settlement History</h2>
               <div className="divide-y divide-slate-100 text-xs">
                 {paginatedSettlements.map((s) => (
@@ -923,31 +1123,41 @@ export function AdminDriverDetailPage() {
 
       {/* Tab 5: Update History (Audit Log) */}
       {tab === 'history' && (
-        <Card className="space-y-3">
+        <Card className="space-y-3 rounded-[16px] border-slate-200/90 p-5">
           <h2 className="text-base font-bold text-[#14213D]">Driver Update &amp; Audit History</h2>
           {auditLogs.length === 0 ? (
             <p className="text-xs text-slate-500">No admin actions recorded yet for this driver.</p>
           ) : (
             <>
               <div className="divide-y divide-slate-100 text-xs">
-                {paginatedAuditLogs.map((log) => (
-                  <div key={log._id} className="flex flex-wrap items-start justify-between gap-2 py-3">
-                    <div className="space-y-1">
-                      <span className="inline-block rounded bg-[#F6F7F9] px-2 py-0.5 font-mono font-bold text-[#14213D]">
-                        {log.action}
-                      </span>
-                      {log.details && (
-                        <p className="font-mono text-[11px] text-slate-600">
-                          {JSON.stringify(log.details)}
-                        </p>
-                      )}
+                {paginatedAuditLogs.map((log) => {
+                  const pairs = formatAuditPairs(log.details);
+                  return (
+                    <div key={log._id} className="flex flex-wrap items-start justify-between gap-3 py-3">
+                      <div className="space-y-1.5">
+                        <span className="inline-block rounded-[8px] border border-slate-200 bg-[#F6F7F9] px-2.5 py-0.5 font-mono text-[11px] font-bold text-[#14213D]">
+                          {log.action.replace(/_/g, ' ')}
+                        </span>
+                        {pairs.length > 0 && (
+                          <div className="flex flex-wrap gap-1.5">
+                            {pairs.map(([k, v]) => (
+                              <span
+                                key={k}
+                                className="rounded-md bg-slate-100 px-2 py-0.5 text-[11px] text-slate-700"
+                              >
+                                <span className="font-semibold text-slate-500">{k}:</span> {v}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                      <div className="text-right text-slate-500">
+                        <p className="font-semibold text-[#14213D]">{log.adminId?.name ?? 'Admin'}</p>
+                        <p className="text-[11px]">{formatDateTime(log.createdAt)}</p>
+                      </div>
                     </div>
-                    <div className="text-right text-slate-500">
-                      <p className="font-medium text-[#14213D]">{log.adminId?.name ?? 'Admin'}</p>
-                      <p>{formatDateTime(log.createdAt)}</p>
-                    </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
               <Pagination
                 page={auditPage}

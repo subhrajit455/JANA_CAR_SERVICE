@@ -11,6 +11,7 @@ export async function getPlatformSettings(): Promise<ISettings> {
       hourlyRatePaise: 25000,
       minimumHours: 2,
       extraHourRatePaise: 30000,
+      perKmRatePaise: 0,
       advancePercent: 20,
       driverResponseMinutes: 10,
       freeCancelHoursBeforePickup: 2,
@@ -32,6 +33,7 @@ export async function updatePlatformSettings(
       | 'hourlyRatePaise'
       | 'minimumHours'
       | 'extraHourRatePaise'
+      | 'perKmRatePaise'
       | 'advancePercent'
       | 'driverResponseMinutes'
       | 'freeCancelHoursBeforePickup'

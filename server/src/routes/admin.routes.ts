@@ -6,8 +6,10 @@ import { asyncHandler } from '../utils/async-handler.util.js';
 import {
   adminBroadcastSchema,
   adminCreateDriverSchema,
+  adminProcessPayoutRequestSchema,
   adminPublishTermsSchema,
   adminRejectDriverSchema,
+  adminRejectPayoutRequestSchema,
   adminSettlementSchema,
   adminUpdateDriverSchema,
   adminUpdateSettingsSchema,
@@ -20,6 +22,7 @@ router.use(authenticate, requireRole('admin'));
 router.get('/dashboard', asyncHandler(adminController.getDashboard));
 
 router.get('/drivers', asyncHandler(adminController.listDrivers));
+router.get('/live-drivers', asyncHandler(adminController.listLiveDrivers));
 router.get('/drivers/:driverId', asyncHandler(adminController.getDriverDetails));
 router.patch(
   '/drivers/:driverId',
@@ -47,6 +50,7 @@ router.post('/customers/:customerId/block', asyncHandler(adminController.blockCu
 router.post('/customers/:customerId/unblock', asyncHandler(adminController.unblockCustomer));
 
 router.get('/bookings', asyncHandler(adminController.listBookings));
+router.get('/bookings/:bookingId', asyncHandler(adminController.getBookingDetails));
 router.get('/payments', asyncHandler(adminController.listPayments));
 
 router.get('/settlements', asyncHandler(adminController.listSettlements));
@@ -54,6 +58,18 @@ router.post(
   '/settlements',
   validateBody(adminSettlementSchema),
   asyncHandler(adminController.recordSettlement),
+);
+
+router.get('/payout-requests', asyncHandler(adminController.listPayoutRequests));
+router.post(
+  '/payout-requests/:requestId/process',
+  validateBody(adminProcessPayoutRequestSchema),
+  asyncHandler(adminController.processPayoutRequest),
+);
+router.post(
+  '/payout-requests/:requestId/reject',
+  validateBody(adminRejectPayoutRequestSchema),
+  asyncHandler(adminController.rejectPayoutRequest),
 );
 
 router.get('/settings', asyncHandler(adminController.getSettings));

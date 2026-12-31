@@ -17,6 +17,11 @@ export async function listDrivers(req: Request, res: Response): Promise<Response
   return sendSuccess(res, drivers);
 }
 
+export async function listLiveDrivers(_req: Request, res: Response): Promise<Response> {
+  const data = await adminService.listLiveDriversForAdmin();
+  return sendSuccess(res, data);
+}
+
 export async function getDriverDetails(req: Request, res: Response): Promise<Response> {
   const details = await adminService.getDriverDetailsForAdmin(String(req.params.driverId));
   return sendSuccess(res, details);
@@ -108,13 +113,25 @@ export async function listBookings(req: Request, res: Response): Promise<Respons
     customerId: typeof req.query.customerId === 'string' ? req.query.customerId : undefined,
     from: typeof req.query.from === 'string' ? req.query.from : undefined,
     to: typeof req.query.to === 'string' ? req.query.to : undefined,
+    search: typeof req.query.search === 'string' ? req.query.search : undefined,
   });
   return sendSuccess(res, bookings);
 }
 
+export async function getBookingDetails(req: Request, res: Response): Promise<Response> {
+  const details = await adminService.getBookingDetailsForAdmin(
+    req.user!.userId,
+    String(req.params.bookingId),
+  );
+  return sendSuccess(res, details);
+}
+
 export async function listPayments(req: Request, res: Response): Promise<Response> {
-  const status = typeof req.query.status === 'string' ? req.query.status : undefined;
-  const payments = await adminService.listPaymentsForAdmin(status);
+  const payments = await adminService.listPaymentsForAdmin({
+    status: typeof req.query.status === 'string' ? req.query.status : undefined,
+    from: typeof req.query.from === 'string' ? req.query.from : undefined,
+    to: typeof req.query.to === 'string' ? req.query.to : undefined,
+  });
   return sendSuccess(res, payments);
 }
 
@@ -129,9 +146,48 @@ export async function getDriverLedger(req: Request, res: Response): Promise<Resp
   return sendSuccess(res, ledger);
 }
 
-export async function listSettlements(_req: Request, res: Response): Promise<Response> {
-  const list = await adminService.listSettlementsForAdmin();
+export async function listSettlements(req: Request, res: Response): Promise<Response> {
+  const list = await adminService.listSettlementsForAdmin({
+    from: typeof req.query.from === 'string' ? req.query.from : undefined,
+    to: typeof req.query.to === 'string' ? req.query.to : undefined,
+  });
   return sendSuccess(res, list);
+}
+
+export async function listPayoutRequests(req: Request, res: Response): Promise<Response> {
+  const status = typeof req.query.status === 'string' ? req.query.status : undefined;
+  const items = await adminService.listPayoutRequestsForAdmin(status);
+  return sendSuccess(res, items);
+}
+
+export async function processPayoutRequest(req: Request, res: Response): Promise<Response> {
+  const { mode, amountRupees, reference, settledDate, note } = req.body as {
+    mode?: SettlementMode;
+    amountRupees?: number;
+    reference: string;
+    settledDate?: string;
+    note?: string;
+  };
+  const result = await adminService.processPayoutRequestByAdmin({
+    adminId: req.user!.userId,
+    requestId: String(req.params.requestId),
+    mode,
+    amountRupees,
+    reference,
+    settledDate,
+    note,
+  });
+  return sendSuccess(res, result);
+}
+
+export async function rejectPayoutRequest(req: Request, res: Response): Promise<Response> {
+  const { reason } = req.body as { reason: string };
+  const result = await adminService.rejectPayoutRequestByAdmin({
+    adminId: req.user!.userId,
+    requestId: String(req.params.requestId),
+    reason,
+  });
+  return sendSuccess(res, result);
 }
 
 export async function recordSettlement(req: Request, res: Response): Promise<Response> {
@@ -202,8 +258,12 @@ export async function broadcastNotice(req: Request, res: Response): Promise<Resp
   return sendSuccess(res, result);
 }
 
-export async function exportBookingsReport(_req: Request, res: Response): Promise<void> {
-  const bookings = await adminService.listBookingsForAdmin({});
+export async function exportBookingsReport(req: Request, res: Response): Promise<void> {
+  const bookings = await adminService.listBookingsForAdmin({
+    status: typeof req.query.status === 'string' ? req.query.status : undefined,
+    from: typeof req.query.from === 'string' ? req.query.from : undefined,
+    to: typeof req.query.to === 'string' ? req.query.to : undefined,
+  });
   const header =
     'Booking Code,Trip Type,Status,Customer,Driver,Driver Charge (INR),Markup (INR),Extra (INR),Total (INR),Advance (INR),Balance (INR),Amount Due (INR),Start Time';
   const rows = bookings.map((b) => {
@@ -230,8 +290,12 @@ export async function exportBookingsReport(_req: Request, res: Response): Promis
   res.status(200).send([header, ...rows].join('\n'));
 }
 
-export async function exportPaymentsReport(_req: Request, res: Response): Promise<void> {
-  const payments = await adminService.listPaymentsForAdmin();
+export async function exportPaymentsReport(req: Request, res: Response): Promise<void> {
+  const payments = await adminService.listPaymentsForAdmin({
+    status: typeof req.query.status === 'string' ? req.query.status : undefined,
+    from: typeof req.query.from === 'string' ? req.query.from : undefined,
+    to: typeof req.query.to === 'string' ? req.query.to : undefined,
+  });
   const header = 'Date,Booking Code,Type,Mode,Status,Amount (INR),Reference';
   const rows = payments.map((p) => {
     const bCode =
@@ -253,8 +317,11 @@ export async function exportPaymentsReport(_req: Request, res: Response): Promis
   res.status(200).send([header, ...rows].join('\n'));
 }
 
-export async function exportSettlementsReport(_req: Request, res: Response): Promise<void> {
-  const settlements = await adminService.listSettlementsForAdmin();
+export async function exportSettlementsReport(req: Request, res: Response): Promise<void> {
+  const settlements = await adminService.listSettlementsForAdmin({
+    from: typeof req.query.from === 'string' ? req.query.from : undefined,
+    to: typeof req.query.to === 'string' ? req.query.to : undefined,
+  });
   const header = 'Settled Date,Driver,Direction,Mode,Amount (INR),Reference,Note';
   const rows = settlements.map((s) => {
     const drv = typeof s.driverId === 'object' && s.driverId && 'name' in s.driverId ? String(s.driverId.name) : '';

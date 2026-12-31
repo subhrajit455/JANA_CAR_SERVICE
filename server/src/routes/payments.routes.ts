@@ -35,9 +35,21 @@ router.post(
 );
 
 router.post(
+  '/:paymentId/verify',
+  requireRole('admin'),
+  asyncHandler(paymentController.verifyByAdmin),
+);
+
+router.post(
   '/:paymentId/refund-done',
   requireRole('admin'),
   asyncHandler(paymentController.markRefundDone),
+);
+
+router.post(
+  '/:paymentId/retry-refund',
+  requireRole('admin'),
+  asyncHandler(paymentController.retryRefund),
 );
 
 export default router;

@@ -38,7 +38,9 @@ export function NotificationBell({ tone = 'light' }: { tone?: 'light' | 'dark' }
       ? '/driver/notifications'
       : user?.role === 'customer'
         ? '/customer/notifications'
-        : null;
+        : user?.role === 'admin'
+          ? '/admin/notifications'
+          : null;
 
   const buttonClass =
     tone === 'dark'
@@ -122,6 +124,23 @@ export function NotificationBell({ tone = 'light' }: { tone?: 'light' | 'dark' }
                       } else if (n.bookingId && user?.role === 'driver') {
                         setOpen(false);
                         navigate('/driver/dashboard');
+                      } else if (user?.role === 'admin') {
+                        setOpen(false);
+                        if (n.type === 'payout_request' || n.type === 'settlement') {
+                          navigate('/admin/settlements?tab=payouts');
+                        } else if (n.type === 'failed_payment') {
+                          navigate('/admin/payments');
+                        } else if (n.type === 'new_driver') {
+                          navigate('/admin/drivers?status=pending');
+                        } else if (
+                          n.type === 'cancellation_request' ||
+                          n.type === 'new_booking' ||
+                          n.bookingId
+                        ) {
+                          navigate('/admin/bookings');
+                        } else {
+                          navigate('/admin/notifications');
+                        }
                       }
                     }}
                     className={`block w-full px-4 py-3 text-left text-xs transition-colors hover:bg-slate-50 ${

@@ -960,4 +960,195 @@ describe('Jana Car Service — Brief VAIS/DEV-29-12/2026-001 Full Backend Tests'
       expect(goodPayout.body.data.destinationLabel).toContain('XXXXXXXX9012');
     });
   });
+
+  describe('6. Admin Payout Requests, Per-KM Settings, Driver Rates & Refund Recovery', () => {
+    it('supports admin perKmRatePaise settings, driver rate updates, payout processing/rejection, and refund retry', async () => {
+      const adminPassHash = await bcrypt.hash('Admin@123', 10);
+      await UserModel.findOneAndUpdate(
+        { email: 'admin.phase6@demo.in' },
+        {
+          $setOnInsert: {
+            name: 'Phase6 Admin',
+            email: 'admin.phase6@demo.in',
+            phone: '9888888888',
+            passwordHash: adminPassHash,
+            role: 'admin',
+            isBlocked: false,
+          },
+        },
+        { upsert: true, new: true },
+      );
+
+      const adminLogin = await request(app)
+        .post('/api/v1/auth/login')
+        .send({ identifier: 'admin.phase6@demo.in', password: 'Admin@123' });
+      expect(adminLogin.status).toBe(200);
+      const adminCookie = adminLogin.headers['set-cookie']!;
+
+      // 1. Update platform perKmRatePaise floor & verify persisted
+      const patchSettings = await request(app)
+        .patch('/api/v1/admin/settings')
+        .set('Cookie', adminCookie)
+        .send({ perKmRatePaise: 1000, hourlyRatePaise: 25000 });
+      expect(patchSettings.status).toBe(200);
+      expect(patchSettings.body.data.perKmRatePaise).toBe(1000);
+
+      const drvUser = await UserModel.findOne({ email: 'kmpayout@demo.in' }).lean();
+      expect(drvUser).not.toBeNull();
+      const drvId = String(drvUser!._id);
+
+      // 2. Enforces platform min on admin driver pricing edit, allows valid update
+      const badDrvRate = await request(app)
+        .patch(`/api/v1/admin/drivers/${drvId}`)
+        .set('Cookie', adminCookie)
+        .send({ perKmRateRupees: 5 });
+      expect(badDrvRate.status).toBe(400);
+
+      const goodDrvRate = await request(app)
+        .patch(`/api/v1/admin/drivers/${drvId}`)
+        .set('Cookie', adminCookie)
+        .send({ perKmRateRupees: 15, hourlyRateRupees: 320 });
+      expect(goodDrvRate.status).toBe(200);
+      expect(goodDrvRate.body.data.perKmRatePaise).toBe(1500);
+      expect(goodDrvRate.body.data.hourlyRatePaise).toBe(32000);
+
+      // Reset platform perKmRatePaise to 0 so other expectations remain unaffected
+      await request(app)
+        .patch('/api/v1/admin/settings')
+        .set('Cookie', adminCookie)
+        .send({ perKmRatePaise: 0 });
+
+      // 3. List pending payout request with bank details & process it into a Settlement
+      const listPayouts = await request(app)
+        .get('/api/v1/admin/payout-requests')
+        .set('Cookie', adminCookie)
+        .query({ status: 'pending' });
+      expect(listPayouts.status).toBe(200);
+      const pendingReq = (listPayouts.body.data as Array<{
+        _id: string;
+        driverProfileId: string;
+        bankDetails?: { accountNumberMasked?: string };
+      }>).find((r) => r.driverProfileId === drvId);
+      expect(pendingReq).toBeDefined();
+      expect(pendingReq?.bankDetails?.accountNumberMasked).toBe('XXXXXXXX9012');
+
+      const processRes = await request(app)
+        .post(`/api/v1/admin/payout-requests/${pendingReq!._id}/process`)
+        .set('Cookie', adminCookie)
+        .send({ reference: 'UTR-ADMIN-9001', note: 'NEFT cleared' });
+      expect(processRes.status).toBe(200);
+      expect(processRes.body.data.payoutRequest.status).toBe('processed');
+      expect(processRes.body.data.settlement.direction).toBe('admin_to_driver');
+      expect(await getDriverNetDuePaise(drvId)).toBe(0);
+
+      // 4. Reject payout request
+      const rejectable = await PayoutRequestModel.create({
+        driverId: drvUser!._id,
+        amountPaise: 15000,
+        method: 'upi',
+        destinationLabel: 'kmdriver@okaxis',
+        status: 'pending',
+      });
+      const rejectRes = await request(app)
+        .post(`/api/v1/admin/payout-requests/${String(rejectable._id)}/reject`)
+        .set('Cookie', adminCookie)
+        .send({ reason: 'Unverified UPI handle' });
+      expect(rejectRes.status).toBe(200);
+      expect(rejectRes.body.data.status).toBe('cancelled');
+
+      // 5. Retry pending refund endpoint (mock provider marks refunded)
+      const anyBooking = await BookingModel.findOne({ driverId: drvUser!._id });
+      expect(anyBooking).not.toBeNull();
+      const pendingRefund = await PaymentModel.create({
+        bookingId: anyBooking!._id,
+        customerId: anyBooking!.customerId,
+        type: 'refund',
+        mode: 'mock',
+        amountPaise: 10000,
+        transactionRef: `RFND-RETRY-${Date.now()}`,
+        status: 'refund_pending',
+      });
+      const retryRefundRes = await request(app)
+        .post(`/api/v1/payments/${String(pendingRefund._id)}/retry-refund`)
+        .set('Cookie', adminCookie);
+      expect(retryRefundRes.status).toBe(200);
+      expect(retryRefundRes.body.data.status).toBe('refunded');
+
+      // 6. Dashboard stats include payout & refund counters and exclude unpaid PENDING_PAYMENT drafts
+      const unpaidDraft = await BookingModel.create({
+        bookingCode: `JCS-UNPAID-${Date.now()}`,
+        customerId: anyBooking!.customerId,
+        driverId: drvUser!._id,
+        carId: anyBooking!.carId,
+        tripType: 'single',
+        pickupAddress: 'Park St',
+        pickupLocation: { type: 'Point', coordinates: [88.35, 22.55] },
+        dropAddress: 'Salt Lake',
+        dropLocation: { type: 'Point', coordinates: [88.43, 22.57] },
+        startTime: new Date(Date.now() + 5 * 60 * 60 * 1000),
+        expectedHours: 4,
+        expectedEndTime: new Date(Date.now() + 9 * 60 * 60 * 1000),
+        bookedHours: 4,
+        distanceKm: 9,
+        perKmRatePaise: 0,
+        driverChargePaise: 30000,
+        markupPaise: 20000,
+        totalPaise: 50000,
+        advancePercent: 20,
+        advancePaise: 10000,
+        extraHourRatePaise: 0,
+        balancePaise: 40000,
+        amountDuePaise: -10000,
+        status: 'PENDING_PAYMENT',
+      });
+
+      const dashRes = await request(app)
+        .get('/api/v1/admin/dashboard')
+        .set('Cookie', adminCookie);
+      expect(dashRes.status).toBe(200);
+      expect(typeof dashRes.body.data.pendingPayoutRequests).toBe('number');
+      expect(typeof dashRes.body.data.refundPendingCount).toBe('number');
+      expect(typeof dashRes.body.data.adminPayableToDriverPaise).toBe('number');
+      expect(typeof dashRes.body.data.driverPayableToAdminPaise).toBe('number');
+      const hasPendingInDash = (
+        dashRes.body.data.bookingsByStatus as Array<{ status: string; count: number }>
+      ).some((s) => s.status === 'PENDING_PAYMENT');
+      expect(hasPendingInDash).toBe(false);
+
+      const custDetailRes = await request(app)
+        .get(`/api/v1/admin/customers/${String(anyBooking!.customerId)}`)
+        .set('Cookie', adminCookie);
+      expect(custDetailRes.status).toBe(200);
+      const hasUnpaidInCust = (
+        custDetailRes.body.data.bookings as Array<{ status: string; _id: string }>
+      ).some((b) => b._id === String(unpaidDraft._id));
+      expect(hasUnpaidInCust).toBe(false);
+
+      const drvDetailRes = await request(app)
+        .get(`/api/v1/admin/drivers/${drvId}`)
+        .set('Cookie', adminCookie);
+      expect(drvDetailRes.status).toBe(200);
+      const hasUnpaidInDrv = (
+        drvDetailRes.body.data.bookings as Array<{ status: string; _id: string }>
+      ).some((b) => b._id === String(unpaidDraft._id));
+      expect(hasUnpaidInDrv).toBe(false);
+
+      const defaultBookingsRes = await request(app)
+        .get('/api/v1/admin/bookings')
+        .set('Cookie', adminCookie);
+      expect(defaultBookingsRes.status).toBe(200);
+      const hasUnpaidInList = (
+        defaultBookingsRes.body.data as Array<{ _id: string }>
+      ).some((b) => b._id === String(unpaidDraft._id));
+      expect(hasUnpaidInList).toBe(false);
+
+      // 7. Live/active drivers endpoint returns summary & active drivers
+      const liveDriversRes = await request(app)
+        .get('/api/v1/admin/live-drivers')
+        .set('Cookie', adminCookie);
+      expect(liveDriversRes.status).toBe(200);
+      expect(liveDriversRes.body.data.summary.totalApproved).toBeGreaterThanOrEqual(1);
+      expect(Array.isArray(liveDriversRes.body.data.drivers)).toBe(true);
+    });
+  });
 });

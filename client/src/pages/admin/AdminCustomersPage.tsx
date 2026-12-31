@@ -109,7 +109,42 @@ export function AdminCustomersPage() {
       {customers.length === 0 ? (
         <EmptyState title="No customers found" description="Try another search query." />
       ) : (
-        <DataTable data={customers} columns={columns} keyExtractor={(c) => c._id} />
+        <DataTable
+          data={customers}
+          columns={columns}
+          keyExtractor={(c) => c._id}
+          mobileCardRender={(c) => (
+            <div className="space-y-3">
+              <div className="flex items-start justify-between gap-2">
+                <Link to={`/admin/customers/${c._id}`} className="flex min-w-0 items-center gap-2.5">
+                  <Avatar name={c.name} size="sm" />
+                  <div className="min-w-0">
+                    <p className="truncate font-bold text-[#14213D]">{c.name}</p>
+                    <p className="truncate text-xs text-slate-500">{c.email}</p>
+                    <p className="font-mono text-xs text-slate-600">{c.phone}</p>
+                  </div>
+                </Link>
+                <StatusBadge status={c.isBlocked ? 'rejected' : 'approved'} />
+              </div>
+
+              <div className="flex gap-2">
+                <Link to={`/admin/customers/${c._id}`} className="flex-1">
+                  <Button size="sm" variant="outline" className="w-full">
+                    Details
+                  </Button>
+                </Link>
+                <Button
+                  size="sm"
+                  className="flex-1"
+                  variant={c.isBlocked ? 'primary' : 'danger'}
+                  onClick={() => toggleBlock.mutate({ id: c._id, block: !c.isBlocked })}
+                >
+                  {c.isBlocked ? 'Unblock' : 'Block'}
+                </Button>
+              </div>
+            </div>
+          )}
+        />
       )}
     </div>
   );

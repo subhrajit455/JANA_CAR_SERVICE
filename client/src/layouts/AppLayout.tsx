@@ -10,6 +10,7 @@ import {
   LayoutDashboard,
   LogOut,
   Menu,
+  Radio,
   Settings,
   ShieldCheck,
   User,
@@ -82,6 +83,7 @@ export function AppLayout({ children }: { children: ReactNode }) {
         : [
             { to: '/admin/dashboard', label: 'Dashboard', icon: <LayoutDashboard className="h-5 w-5" /> },
             { to: '/admin/drivers', label: 'Drivers', icon: <ShieldCheck className="h-5 w-5" /> },
+            { to: '/admin/live-drivers', label: 'Active Drivers', icon: <Radio className="h-5 w-5" /> },
             { to: '/admin/customers', label: 'Customers', icon: <Users className="h-5 w-5" /> },
             { to: '/admin/bookings', label: 'Bookings', icon: <ClipboardList className="h-5 w-5" /> },
             { to: '/admin/payments', label: 'Payments', icon: <CreditCard className="h-5 w-5" /> },

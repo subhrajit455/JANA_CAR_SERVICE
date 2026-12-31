@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { DataTable, type ColumnDef } from '@/components/ui/DataTable';
 import {
   Avatar,
@@ -23,7 +23,12 @@ import { formatDateTime, formatInr } from '@/utils/format';
 export function AdminPaymentsPage() {
   const queryClient = useQueryClient();
   const { showToast } = useToast();
-  const [status, setStatus] = useState('all');
+  const [searchParams, setSearchParams] = useSearchParams();
+  const status = searchParams.get('status') || 'all';
+  const setStatus = (next: string) => {
+    if (next === 'all') setSearchParams({}, { replace: true });
+    else setSearchParams({ status: next }, { replace: true });
+  };
   const [search, setSearch] = useState('');
   const [detailPayment, setDetailPayment] = useState<Payment | null>(null);
   const [err, setErr] = useState('');
@@ -45,6 +50,36 @@ export function AdminPaymentsPage() {
       setDetailPayment(null);
       showToast('Refund marked as completed.', 'success');
       void queryClient.invalidateQueries({ queryKey: ['admin-payments'] });
+      void queryClient.invalidateQueries({ queryKey: ['admin-dashboard'] });
+    },
+    onError: (e) => setErr(extractApiError(e)),
+  });
+
+  const retryRefundMutation = useMutation({
+    mutationFn: async (id: string) => {
+      await api.post(`/payments/${id}/retry-refund`);
+    },
+    onSuccess: () => {
+      setErr('');
+      setDetailPayment(null);
+      showToast('Refund processed via gateway.', 'success');
+      void queryClient.invalidateQueries({ queryKey: ['admin-payments'] });
+      void queryClient.invalidateQueries({ queryKey: ['admin-dashboard'] });
+    },
+    onError: (e) => setErr(extractApiError(e)),
+  });
+
+  const verifyOrderMutation = useMutation({
+    mutationFn: async (id: string) => {
+      await api.post(`/payments/${id}/verify`);
+    },
+    onSuccess: () => {
+      setErr('');
+      setDetailPayment(null);
+      showToast('Advance payment verified and booking confirmed.', 'success');
+      void queryClient.invalidateQueries({ queryKey: ['admin-payments'] });
+      void queryClient.invalidateQueries({ queryKey: ['admin-bookings'] });
+      void queryClient.invalidateQueries({ queryKey: ['admin-dashboard'] });
     },
     onError: (e) => setErr(extractApiError(e)),
   });
@@ -225,7 +260,60 @@ export function AdminPaymentsPage() {
       {filtered.length === 0 ? (
         <EmptyState title="No payments found" description="No payment records match this filter." />
       ) : (
-        <DataTable data={filtered} columns={columns} keyExtractor={(p) => p._id} />
+        <DataTable
+          data={filtered}
+          columns={columns}
+          keyExtractor={(p) => p._id}
+          mobileCardRender={(p) => {
+            const b = typeof p.bookingId === 'object' ? p.bookingId : null;
+            const c = typeof p.customerId === 'object' ? p.customerId : null;
+            return (
+              <div className="space-y-3 text-xs">
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <p className="font-mono font-bold text-[#14213D]">
+                      {b?.bookingCode ?? '—'} • {p.type.toUpperCase()}
+                    </p>
+                    <p className="text-slate-500">{c?.name ?? 'Customer'}</p>
+                  </div>
+                  <StatusBadge status={p.status} />
+                </div>
+
+                <div className="flex items-center justify-between rounded-[10px] bg-[#F6F7F9] px-3 py-2">
+                  <div>
+                    <p className="font-mono text-[11px] text-slate-600">{p.transactionRef}</p>
+                    <p className="text-[10px] text-slate-400">{formatDateTime(p.createdAt)}</p>
+                  </div>
+                  <span className="text-sm font-extrabold tabular-nums text-[#14213D]">
+                    {formatInr(p.amountPaise)}
+                  </span>
+                </div>
+
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="flex-1"
+                    onClick={() => setDetailPayment(p)}
+                  >
+                    Details
+                  </Button>
+                  {p.status === 'refund_pending' && (
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      className="flex-1"
+                      disabled={retryRefundMutation.isPending}
+                      onClick={() => retryRefundMutation.mutate(p._id)}
+                    >
+                      Retry Refund
+                    </Button>
+                  )}
+                </div>
+              </div>
+            );
+          }}
+        />
       )}
 
       {/* Payment Details Modal */}
@@ -328,16 +416,36 @@ export function AdminPaymentsPage() {
               <ErrorAlert message={`Failure Reason: ${detailPayment.failureReason}`} />
             )}
 
-            <div className="flex justify-end gap-2 border-t border-slate-100 pt-3">
+            <div className="flex flex-wrap justify-end gap-2 border-t border-slate-100 pt-3">
+              {detailPayment.type === 'advance' &&
+                (detailPayment.status === 'pending' || detailPayment.status === 'failed') &&
+                detailPayment.providerOrderId && (
+                  <Button
+                    size="sm"
+                    disabled={verifyOrderMutation.isPending}
+                    onClick={() => verifyOrderMutation.mutate(detailPayment._id)}
+                  >
+                    {verifyOrderMutation.isPending ? 'Verifying...' : 'Verify & Confirm Order'}
+                  </Button>
+                )}
               {detailPayment.status === 'refund_pending' && (
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  disabled={refundDoneMutation.isPending}
-                  onClick={() => refundDoneMutation.mutate(detailPayment._id)}
-                >
-                  Mark Refund Completed
-                </Button>
+                <>
+                  <Button
+                    size="sm"
+                    disabled={retryRefundMutation.isPending}
+                    onClick={() => retryRefundMutation.mutate(detailPayment._id)}
+                  >
+                    {retryRefundMutation.isPending ? 'Retrying...' : 'Retry Gateway Refund'}
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    disabled={refundDoneMutation.isPending}
+                    onClick={() => refundDoneMutation.mutate(detailPayment._id)}
+                  >
+                    Mark Refunded Manually
+                  </Button>
+                </>
               )}
               <Button size="sm" variant="outline" onClick={() => setDetailPayment(null)}>
                 Close

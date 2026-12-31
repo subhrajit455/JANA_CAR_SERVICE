@@ -123,11 +123,30 @@ export function NotificationsPage() {
   if (isLoading) return <LoadingSpinner label="Loading notifications..." />;
   if (error) return <ErrorAlert message={extractApiError(error)} />;
 
-  const getBookingRoute = (bookingId?: string) => {
-    if (!bookingId) return null;
-    if (user?.role === 'customer') return `/customer/bookings/${bookingId}`;
-    if (user?.role === 'driver') return '/driver/dashboard';
-    return '/admin/bookings';
+  const getActionRoute = (n: { bookingId?: string; type: string }): { to: string; label: string } | null => {
+    if (user?.role === 'admin') {
+      if (n.type === 'payout_request' || n.type === 'settlement') {
+        return { to: '/admin/settlements?tab=payouts', label: 'Open Payouts' };
+      }
+      if (n.type === 'failed_payment') {
+        return { to: '/admin/payments', label: 'Open Payments' };
+      }
+      if (n.type === 'new_driver') {
+        return { to: '/admin/drivers?status=pending', label: 'Review Drivers' };
+      }
+      if (n.bookingId || n.type === 'cancellation_request' || n.type === 'new_booking') {
+        return { to: '/admin/bookings', label: 'Open Bookings' };
+      }
+      return null;
+    }
+    if (!n.bookingId) return null;
+    if (user?.role === 'customer') {
+      return { to: `/customer/bookings/${n.bookingId}`, label: 'View Booking' };
+    }
+    if (user?.role === 'driver') {
+      return { to: '/driver/dashboard', label: 'View Trips' };
+    }
+    return null;
   };
 
   return (
@@ -174,7 +193,7 @@ export function NotificationsPage() {
         <div className="space-y-3">
           {paginatedNotifs.map((n) => {
             const style = getNotificationStyle(n.type, n.title);
-            const targetRoute = getBookingRoute(n.bookingId);
+            const action = getActionRoute(n);
 
             return (
               <Card
@@ -218,15 +237,15 @@ export function NotificationsPage() {
                         {formatDateTime(n.createdAt)}
                       </span>
 
-                      {targetRoute && (
+                      {action && (
                         <Link
-                          to={targetRoute}
+                          to={action.to}
                           onClick={() => {
                             if (!n.isRead) markRead.mutate(n._id);
                           }}
                           className="inline-flex items-center gap-1 text-xs font-bold text-[#14213D] hover:underline"
                         >
-                          View Booking
+                          {action.label}
                           <ArrowRight className="h-3.5 w-3.5" />
                         </Link>
                       )}

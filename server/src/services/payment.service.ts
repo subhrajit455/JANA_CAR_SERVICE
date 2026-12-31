@@ -529,6 +529,75 @@ export async function markRefundDoneByAdmin(adminId: string, paymentId: string) 
   return payment;
 }
 
+export async function retryRefundByAdmin(adminId: string, paymentId: string) {
+  const payment = await PaymentModel.findById(paymentId);
+  if (!payment) throw new AppError('Refund record not found', 404, 'NOT_FOUND');
+  if (payment.type !== 'refund' || payment.status !== 'refund_pending') {
+    throw new AppError('Payment is not pending refund', 400, 'INVALID_PAYMENT_STATUS');
+  }
+
+  const booking = await BookingModel.findById(payment.bookingId);
+  if (!booking) throw new AppError('Booking not found for refund', 404, 'BOOKING_NOT_FOUND');
+
+  let providerRefundId: string | undefined = `rfnd_mock_${crypto.randomBytes(5).toString('hex')}`;
+  if (ENV.PAYMENT_PROVIDER === 'razorpay' && booking.razorpayPaymentId) {
+    const auth = Buffer.from(`${ENV.RAZORPAY_KEY_ID}:${ENV.RAZORPAY_KEY_SECRET}`).toString('base64');
+    const res = await fetch(
+      `https://api.razorpay.com/v1/payments/${booking.razorpayPaymentId}/refund`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Basic ${auth}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          amount: payment.amountPaise,
+          notes: {
+            reason: booking.cancellationReason || booking.rejectionReason || 'Admin retry refund',
+            bookingCode: booking.bookingCode,
+          },
+        }),
+      },
+    );
+    if (!res.ok) {
+      const errorText = await res.text();
+      payment.failureReason = errorText;
+      await payment.save();
+      throw new AppError(`Razorpay refund retry failed: ${errorText}`, 502, 'RAZORPAY_REFUND_FAILED');
+    }
+    const json = (await res.json()) as { id: string };
+    providerRefundId = json.id;
+  }
+
+  payment.status = 'refunded';
+  payment.providerRefundId = providerRefundId;
+  payment.failureReason = undefined;
+  payment.refundMarkedBy = new mongoose.Types.ObjectId(adminId);
+  payment.refundMarkedAt = new Date();
+  await payment.save();
+
+  booking.status = 'REFUNDED';
+  await booking.save();
+
+  await recordAuditLog({
+    adminId,
+    action: 'RETRY_REFUND_SUCCESS',
+    targetType: 'payment',
+    targetId: String(payment._id),
+    details: { amountPaise: payment.amountPaise, bookingId: String(booking._id), providerRefundId },
+  });
+
+  await notifyUser({
+    userId: String(payment.customerId),
+    title: 'Refund Completed',
+    message: `Refund of ₹${(payment.amountPaise / 100).toFixed(2)} has been processed for ${booking.bookingCode}.`,
+    type: 'refund',
+    bookingId: String(booking._id),
+  });
+
+  return payment;
+}
+
 // Legacy compatibility wrapper for unit tests if needed
 export async function submitCustomerPayment(params: {
   customerId: string;
@@ -549,7 +618,7 @@ export async function verifyPaymentByAdmin(adminId: string, paymentId: string) {
     payload: {
       payment: {
         entity: {
-          id: `pay_admin_${paymentId}`,
+          id: payment.providerPaymentId || `pay_admin_${paymentId}`,
           order_id: payment.providerOrderId,
           amount: payment.amountPaise,
         },
@@ -560,16 +629,21 @@ export async function verifyPaymentByAdmin(adminId: string, paymentId: string) {
   const signature = ENV.RAZORPAY_WEBHOOK_SECRET
     ? crypto.createHmac('sha256', ENV.RAZORPAY_WEBHOOK_SECRET).update(rawBody).digest('hex')
     : undefined;
-  await handleRazorpayWebhook({
+  const result = await handleRazorpayWebhook({
     rawBody,
     signatureHeader: signature,
     eventIdHeader: eventBody.event_id,
     body: eventBody,
   });
+  await PaymentModel.updateOne(
+    { _id: paymentId, status: 'paid' },
+    { $set: { verifiedBy: new mongoose.Types.ObjectId(adminId), verifiedAt: new Date() } },
+  );
   await recordAuditLog({
     adminId,
     action: 'ADMIN_VERIFY_PAYMENT',
     targetType: 'payment',
     targetId: paymentId,
   });
+  return result;
 }

@@ -10,6 +10,7 @@ import { AdminCustomersPage } from '@/pages/admin/AdminCustomersPage';
 import { AdminDashboardPage } from '@/pages/admin/AdminDashboardPage';
 import { AdminDriverDetailPage } from '@/pages/admin/AdminDriverDetailPage';
 import { AdminDriversPage } from '@/pages/admin/AdminDriversPage';
+import { AdminLiveDriversPage } from '@/pages/admin/AdminLiveDriversPage';
 import { AdminPaymentsPage } from '@/pages/admin/AdminPaymentsPage';
 import { AdminSettingsPage } from '@/pages/admin/AdminSettingsPage';
 import { AdminSettlementsPage } from '@/pages/admin/AdminSettlementsPage';
@@ -145,6 +146,7 @@ export function App() {
                       <Routes>
                         <Route path="dashboard" element={<AdminDashboardPage />} />
                         <Route path="drivers" element={<AdminDriversPage />} />
+                        <Route path="live-drivers" element={<AdminLiveDriversPage />} />
                         <Route path="drivers/:driverId" element={<AdminDriverDetailPage />} />
                         <Route path="customers" element={<AdminCustomersPage />} />
                         <Route path="customers/:customerId" element={<AdminCustomerDetailPage />} />
@@ -153,6 +155,7 @@ export function App() {
                         <Route path="settlements" element={<AdminSettlementsPage />} />
                         <Route path="settings" element={<AdminSettingsPage />} />
                         <Route path="tools" element={<AdminToolsPage />} />
+                        <Route path="notifications" element={<NotificationsPage />} />
                         <Route path="*" element={<Navigate to="dashboard" replace />} />
                       </Routes>
                     </AppLayout>

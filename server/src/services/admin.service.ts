@@ -1,6 +1,7 @@
 import bcrypt from 'bcryptjs';
 import crypto from 'node:crypto';
 import mongoose from 'mongoose';
+import type { SettlementMode } from '../constants/enums.js';
 import { AuditLogModel } from '../models/audit-log.model.js';
 import { BookingModel } from '../models/booking.model.js';
 import { CarModel } from '../models/car.model.js';
@@ -8,6 +9,7 @@ import { CustomerProfileModel } from '../models/customer-profile.model.js';
 import { DriverProfileModel } from '../models/driver-profile.model.js';
 import { LedgerEntryModel } from '../models/ledger-entry.model.js';
 import { PaymentModel } from '../models/payment.model.js';
+import { PayoutRequestModel } from '../models/payout-request.model.js';
 import { ReviewModel } from '../models/review.model.js';
 import { SettlementModel } from '../models/settlement.model.js';
 import { UserModel } from '../models/user.model.js';
@@ -15,39 +17,160 @@ import { WhatsAppLogModel } from '../models/whatsapp-log.model.js';
 import { encryptSensitive, maskAadhaar, maskPan } from '../utils/crypto.util.js';
 import { AppError } from '../utils/response.util.js';
 import { recordAuditLog } from './audit.service.js';
-import { expireUnansweredConfirmedBookings } from './booking.service.js';
-import { getDriverNetDuePaise } from './ledger.service.js';
+import { expireUnansweredConfirmedBookings, getBookingByIdForUser } from './booking.service.js';
+import { getDriverNetDuePaise, recordDriverSettlement } from './ledger.service.js';
 import { notifyUser } from './notification.service.js';
+import { getPlatformSettings } from './settings.service.js';
 
 export async function listDriversForAdmin(status?: string) {
   const filter: Record<string, unknown> = {};
   if (status && status !== 'all') filter.status = status;
 
-  const profiles = await DriverProfileModel.find(filter)
-    .populate('userId', 'name email phone isBlocked mustChangePassword createdAt')
-    .sort({ createdAt: -1 })
-    .lean();
+  const [profiles, unsettledRows] = await Promise.all([
+    DriverProfileModel.find(filter)
+      .populate('userId', 'name email phone isBlocked mustChangePassword createdAt')
+      .sort({ createdAt: -1 })
+      .lean(),
+    LedgerEntryModel.find({ settled: false }).select('driverId amountDuePaise').lean(),
+  ]);
 
-  return Promise.all(
-    profiles.map(async (p) => {
+  const balanceMap = new Map<
+    string,
+    { receivableFromAdminPaise: number; payableToAdminPaise: number; netDuePaise: number }
+  >();
+  for (const row of unsettledRows) {
+    const key = String(row.driverId);
+    const cur = balanceMap.get(key) ?? {
+      receivableFromAdminPaise: 0,
+      payableToAdminPaise: 0,
+      netDuePaise: 0,
+    };
+    if (row.amountDuePaise > 0) cur.receivableFromAdminPaise += row.amountDuePaise;
+    else if (row.amountDuePaise < 0) cur.payableToAdminPaise += Math.abs(row.amountDuePaise);
+    cur.netDuePaise += row.amountDuePaise;
+    balanceMap.set(key, cur);
+  }
+
+  return profiles.map((p) => {
+    const userObj = p.userId as unknown as {
+      _id: unknown;
+      name: string;
+      email: string;
+      phone: string;
+      isBlocked: boolean;
+      mustChangePassword: boolean;
+      createdAt: Date;
+    };
+    const driverId = String(userObj._id);
+    const bal = balanceMap.get(driverId) ?? {
+      receivableFromAdminPaise: 0,
+      payableToAdminPaise: 0,
+      netDuePaise: 0,
+    };
+    return {
+      ...p,
+      user: userObj,
+      driverId,
+      netDuePaise: bal.netDuePaise,
+      receivableFromAdminPaise: bal.receivableFromAdminPaise,
+      payableToAdminPaise: bal.payableToAdminPaise,
+    };
+  });
+}
+
+export async function listLiveDriversForAdmin() {
+  const [approvedProfiles, activeBookings, unsettledRows] = await Promise.all([
+    DriverProfileModel.find({ status: 'approved' })
+      .populate('userId', 'name email phone isBlocked')
+      .sort({ isOnline: -1, updatedAt: -1 })
+      .lean(),
+    BookingModel.find({
+      status: { $in: ['CONFIRMED', 'ACCEPTED', 'STARTED', 'ENDED'] },
+    })
+      .populate('customerId', 'name phone')
+      .populate('carId', 'make modelName registrationNumber')
+      .sort({ startTime: 1 })
+      .lean(),
+    LedgerEntryModel.find({ settled: false }).select('driverId amountDuePaise').lean(),
+  ]);
+
+  const statusPriority: Record<string, number> = {
+    STARTED: 1,
+    ENDED: 2,
+    ACCEPTED: 3,
+    CONFIRMED: 4,
+  };
+
+  const bookingByDriver = new Map<string, (typeof activeBookings)[number]>();
+  for (const b of activeBookings) {
+    const dId = String(b.driverId);
+    const existing = bookingByDriver.get(dId);
+    if (
+      !existing ||
+      (statusPriority[b.status] ?? 99) < (statusPriority[existing.status] ?? 99)
+    ) {
+      bookingByDriver.set(dId, b);
+    }
+  }
+
+  const netMap = new Map<string, number>();
+  for (const row of unsettledRows) {
+    const key = String(row.driverId);
+    netMap.set(key, (netMap.get(key) ?? 0) + row.amountDuePaise);
+  }
+
+  const items = approvedProfiles
+    .map((p) => {
       const userObj = p.userId as unknown as {
         _id: unknown;
         name: string;
         email: string;
         phone: string;
         isBlocked: boolean;
-        mustChangePassword: boolean;
-        createdAt: Date;
       };
-      const netDuePaise = await getDriverNetDuePaise(String(userObj._id));
+      if (!userObj || userObj.isBlocked) return null;
+      const driverId = String(userObj._id);
+      const activeBooking = bookingByDriver.get(driverId) ?? null;
+      const activityState: 'on_trip' | 'available' | 'offline' = activeBooking
+        ? 'on_trip'
+        : p.isOnline
+          ? 'available'
+          : 'offline';
+
       return {
-        ...p,
+        _id: p._id,
+        driverId,
         user: userObj,
-        driverId: String(userObj._id),
-        netDuePaise,
+        photoPath: p.photoPath,
+        licenceNumber: p.licenceNumber,
+        address: p.address,
+        location: p.location,
+        upiId: p.upiId,
+        isOnline: p.isOnline,
+        ratingAvg: p.ratingAvg,
+        ratingCount: p.ratingCount,
+        singleTripChargePaise: p.singleTripChargePaise,
+        roundTripChargePaise: p.roundTripChargePaise,
+        perKmRatePaise: p.perKmRatePaise,
+        hourlyRatePaise: p.hourlyRatePaise,
+        netDuePaise: netMap.get(driverId) ?? 0,
+        updatedAt: p.updatedAt,
+        activityState,
+        activeBooking,
       };
-    }),
-  );
+    })
+    .filter((d): d is NonNullable<typeof d> => d !== null);
+
+  return {
+    summary: {
+      totalApproved: items.length,
+      onlineCount: items.filter((d) => d.isOnline).length,
+      availableCount: items.filter((d) => d.activityState === 'available').length,
+      onTripCount: items.filter((d) => d.activityState === 'on_trip').length,
+      offlineCount: items.filter((d) => d.activityState === 'offline').length,
+    },
+    drivers: items,
+  };
 }
 
 export async function getDriverDetailsForAdmin(driverId: string) {
@@ -61,7 +184,7 @@ export async function getDriverDetailsForAdmin(driverId: string) {
   }
 
   const [bookings, ledgerEntries, settlements, reviews, auditLogs] = await Promise.all([
-    BookingModel.find({ driverId })
+    BookingModel.find({ driverId, status: { $ne: 'PENDING_PAYMENT' } })
       .populate('customerId', 'name phone email')
       .populate('carId', 'make modelName registrationNumber')
       .sort({ createdAt: -1 })
@@ -115,11 +238,44 @@ export async function updateDriverByAdmin(
     upiId?: string;
     singleTripChargeRupees?: number;
     roundTripChargeRupees?: number;
+    perKmRateRupees?: number;
+    hourlyRateRupees?: number;
     licenceExpiry?: string;
   },
 ) {
-  const profile = await DriverProfileModel.findOne({ userId: driverId });
+  const [profile, settings] = await Promise.all([
+    DriverProfileModel.findOne({ userId: driverId }),
+    getPlatformSettings(),
+  ]);
   if (!profile) throw new AppError('Driver not found', 404, 'NOT_FOUND');
+
+  if (input.perKmRateRupees !== undefined) {
+    const nextPerKmPaise = Math.round(input.perKmRateRupees * 100);
+    if (
+      nextPerKmPaise > 0 &&
+      settings.perKmRatePaise > 0 &&
+      nextPerKmPaise < settings.perKmRatePaise
+    ) {
+      throw new AppError(
+        `Per-KM rate must be at least ₹${(settings.perKmRatePaise / 100).toFixed(0)}/km`,
+        400,
+        'RATE_BELOW_PLATFORM_MIN',
+      );
+    }
+    profile.perKmRatePaise = nextPerKmPaise;
+  }
+
+  if (input.hourlyRateRupees !== undefined) {
+    const nextHourlyPaise = Math.round(input.hourlyRateRupees * 100);
+    if (nextHourlyPaise > 0 && nextHourlyPaise < settings.hourlyRatePaise) {
+      throw new AppError(
+        `Hourly rate must be at least ₹${(settings.hourlyRatePaise / 100).toFixed(0)}/hr`,
+        400,
+        'RATE_BELOW_PLATFORM_MIN',
+      );
+    }
+    profile.hourlyRatePaise = nextHourlyPaise > 0 ? nextHourlyPaise : undefined;
+  }
 
   if (input.upiId !== undefined) profile.upiId = input.upiId;
   if (input.singleTripChargeRupees !== undefined) {
@@ -240,13 +396,35 @@ export async function createDriverByAdmin(
     upiId: string;
     singleTripChargeRupees: number;
     roundTripChargeRupees: number;
+    perKmRateRupees?: number;
+    hourlyRateRupees?: number;
   },
 ) {
-  const existing = await UserModel.findOne({
-    $or: [{ email: input.email.toLowerCase() }, { phone: input.phone }],
-  }).lean();
+  const [existing, settings] = await Promise.all([
+    UserModel.findOne({
+      $or: [{ email: input.email.toLowerCase() }, { phone: input.phone }],
+    }).lean(),
+    getPlatformSettings(),
+  ]);
   if (existing) {
     throw new AppError('Email or phone already registered', 409, 'DUPLICATE_USER');
+  }
+
+  const perKmRatePaise = Math.round((input.perKmRateRupees ?? 0) * 100);
+  if (perKmRatePaise > 0 && settings.perKmRatePaise > 0 && perKmRatePaise < settings.perKmRatePaise) {
+    throw new AppError(
+      `Per-KM rate must be at least ₹${(settings.perKmRatePaise / 100).toFixed(0)}/km`,
+      400,
+      'RATE_BELOW_PLATFORM_MIN',
+    );
+  }
+  const hourlyRatePaise = input.hourlyRateRupees ? Math.round(input.hourlyRateRupees * 100) : 0;
+  if (hourlyRatePaise > 0 && hourlyRatePaise < settings.hourlyRatePaise) {
+    throw new AppError(
+      `Hourly rate must be at least ₹${(settings.hourlyRatePaise / 100).toFixed(0)}/hr`,
+      400,
+      'RATE_BELOW_PLATFORM_MIN',
+    );
   }
 
   const temporaryPassword = `Jcs@${crypto.randomBytes(4).toString('hex')}`;
@@ -306,6 +484,8 @@ export async function createDriverByAdmin(
           upiId: input.upiId,
           singleTripChargePaise: Math.round(input.singleTripChargeRupees * 100),
           roundTripChargePaise: Math.round(input.roundTripChargeRupees * 100),
+          perKmRatePaise,
+          ...(hourlyRatePaise > 0 ? { hourlyRatePaise } : {}),
           status: 'approved',
           isOnline: false,
         },
@@ -351,12 +531,20 @@ export async function getCustomerDetailsForAdmin(customerId: string) {
     UserModel.findOne({ _id: customerId, role: 'customer' }).lean(),
     CustomerProfileModel.findOne({ userId: customerId }).lean(),
     CarModel.find({ customerId }).lean(),
-    BookingModel.find({ customerId })
+    BookingModel.find({ customerId, status: { $ne: 'PENDING_PAYMENT' } })
       .populate('driverId', 'name phone')
       .populate('carId', 'make modelName registrationNumber')
       .sort({ createdAt: -1 })
       .lean(),
-    PaymentModel.find({ customerId }).sort({ createdAt: -1 }).lean(),
+    PaymentModel.find({ customerId })
+      .populate(
+        'bookingId',
+        'bookingCode status tripType pickupAddress dropAddress startTime totalPaise advancePaise balancePaise',
+      )
+      .populate('verifiedBy', 'name')
+      .populate('refundMarkedBy', 'name')
+      .sort({ createdAt: -1 })
+      .lean(),
   ]);
 
   if (!user) throw new AppError('Customer not found', 404, 'NOT_FOUND');
@@ -386,11 +574,13 @@ export async function listBookingsForAdmin(filters: {
   customerId?: string;
   from?: string;
   to?: string;
+  search?: string;
 }) {
   await expireUnansweredConfirmedBookings();
 
   const query: Record<string, unknown> = {};
   if (filters.status && filters.status !== 'all') query.status = filters.status;
+  else query.status = { $ne: 'PENDING_PAYMENT' };
   if (filters.driverId) query.driverId = filters.driverId;
   if (filters.customerId) query.customerId = filters.customerId;
   if (filters.from || filters.to) {
@@ -404,17 +594,51 @@ export async function listBookingsForAdmin(filters: {
     query.startTime = dateRange;
   }
 
-  return BookingModel.find(query)
+  const rows = await BookingModel.find(query)
     .populate('customerId', 'name phone email')
     .populate('driverId', 'name phone email')
     .populate('carId', 'make modelName registrationNumber')
     .sort({ createdAt: -1 })
     .lean();
+
+  const q = filters.search?.trim().toLowerCase();
+  if (!q) return rows;
+
+  return rows.filter((b) => {
+    const cust = b.customerId as unknown as { name?: string; phone?: string } | null;
+    const drv = b.driverId as unknown as { name?: string; phone?: string } | null;
+    return (
+      b.bookingCode.toLowerCase().includes(q) ||
+      b.pickupAddress.toLowerCase().includes(q) ||
+      b.dropAddress.toLowerCase().includes(q) ||
+      (cust?.name ?? '').toLowerCase().includes(q) ||
+      (cust?.phone ?? '').includes(q) ||
+      (drv?.name ?? '').toLowerCase().includes(q) ||
+      (drv?.phone ?? '').includes(q)
+    );
+  });
 }
 
-export async function listPaymentsForAdmin(status?: string) {
+export async function getBookingDetailsForAdmin(adminId: string, bookingId: string) {
+  return getBookingByIdForUser({ bookingId, userId: adminId, role: 'admin' });
+}
+
+export async function listPaymentsForAdmin(
+  filters: string | { status?: string; from?: string; to?: string } = {},
+) {
+  const opts = typeof filters === 'string' ? { status: filters } : filters;
   const filter: Record<string, unknown> = {};
-  if (status && status !== 'all') filter.status = status;
+  if (opts.status && opts.status !== 'all') filter.status = opts.status;
+  if (opts.from || opts.to) {
+    const dateRange: Record<string, Date> = {};
+    if (opts.from) dateRange.$gte = new Date(opts.from);
+    if (opts.to) {
+      const end = new Date(opts.to);
+      end.setHours(23, 59, 59, 999);
+      dateRange.$lte = end;
+    }
+    filter.createdAt = dateRange;
+  }
 
   return PaymentModel.find(filter)
     .populate('bookingId', 'bookingCode status tripType pickupAddress dropAddress startTime totalPaise advancePaise balancePaise')
@@ -425,8 +649,20 @@ export async function listPaymentsForAdmin(status?: string) {
     .lean();
 }
 
-export async function listSettlementsForAdmin() {
-  return SettlementModel.find()
+export async function listSettlementsForAdmin(filters: { from?: string; to?: string } = {}) {
+  const filter: Record<string, unknown> = {};
+  if (filters.from || filters.to) {
+    const dateRange: Record<string, Date> = {};
+    if (filters.from) dateRange.$gte = new Date(filters.from);
+    if (filters.to) {
+      const end = new Date(filters.to);
+      end.setHours(23, 59, 59, 999);
+      dateRange.$lte = end;
+    }
+    filter.settledDate = dateRange;
+  }
+
+  return SettlementModel.find(filter)
     .populate('driverId', 'name phone email')
     .populate('createdBy', 'name')
     .populate({
@@ -437,6 +673,157 @@ export async function listSettlementsForAdmin() {
     .sort({ createdAt: -1 })
     .limit(100)
     .lean();
+}
+
+export async function listPayoutRequestsForAdmin(status?: string) {
+  const filter: Record<string, unknown> = {};
+  if (status && status !== 'all') filter.status = status;
+
+  const [requests, unsettledRows] = await Promise.all([
+    PayoutRequestModel.find(filter)
+      .populate('driverId', 'name phone email')
+      .sort({ createdAt: -1 })
+      .limit(100)
+      .lean(),
+    LedgerEntryModel.find({ settled: false }).select('driverId amountDuePaise').lean(),
+  ]);
+
+  const driverIds = [
+    ...new Set(
+      requests
+        .map((r) => {
+          const drv = r.driverId as unknown as { _id?: unknown } | string | null;
+          return typeof drv === 'object' && drv ? String(drv._id) : String(drv ?? '');
+        })
+        .filter(Boolean),
+    ),
+  ];
+
+  const profiles = await DriverProfileModel.find({ userId: { $in: driverIds } })
+    .select('userId upiId bankDetails photoPath')
+    .lean();
+  const profileMap = new Map(profiles.map((p) => [String(p.userId), p]));
+
+  const netMap = new Map<string, number>();
+  for (const row of unsettledRows) {
+    const key = String(row.driverId);
+    netMap.set(key, (netMap.get(key) ?? 0) + row.amountDuePaise);
+  }
+
+  return requests.map((req) => {
+    const drvObj = req.driverId as unknown as {
+      _id?: unknown;
+      name?: string;
+      phone?: string;
+      email?: string;
+    } | null;
+    const dId = drvObj && typeof drvObj === 'object' ? String(drvObj._id) : String(req.driverId);
+    const prof = profileMap.get(dId);
+    return {
+      ...req,
+      driverUser: drvObj,
+      driverProfileId: dId,
+      upiId: prof?.upiId,
+      bankDetails: prof?.bankDetails,
+      photoPath: prof?.photoPath,
+      currentNetDuePaise: netMap.get(dId) ?? 0,
+    };
+  });
+}
+
+export async function processPayoutRequestByAdmin(params: {
+  adminId: string;
+  requestId: string;
+  mode?: SettlementMode;
+  amountRupees?: number;
+  reference: string;
+  settledDate?: string;
+  note?: string;
+}) {
+  const payoutReq = await PayoutRequestModel.findById(params.requestId);
+  if (!payoutReq) throw new AppError('Payout request not found', 404, 'NOT_FOUND');
+  if (payoutReq.status !== 'pending') {
+    throw new AppError(`Payout request is already ${payoutReq.status}`, 400, 'INVALID_STATUS');
+  }
+
+  const driverId = String(payoutReq.driverId);
+  const netDuePaise = await getDriverNetDuePaise(driverId);
+  if (netDuePaise <= 0) {
+    throw new AppError(
+      'Driver does not have positive unsettled balance from Admin to settle',
+      400,
+      'NOTHING_TO_SETTLE',
+    );
+  }
+
+  const amountPaise = params.amountRupees ? Math.round(params.amountRupees * 100) : netDuePaise;
+  const resolvedMode: SettlementMode =
+    params.mode ?? (payoutReq.method === 'bank' ? 'bank_transfer' : 'upi');
+
+  const settlement = await recordDriverSettlement({
+    adminId: params.adminId,
+    driverId,
+    direction: 'admin_to_driver',
+    amountPaise,
+    mode: resolvedMode,
+    reference: params.reference,
+    settledDate: params.settledDate ? new Date(params.settledDate) : new Date(),
+    note:
+      params.note?.trim() ||
+      `Processed payout request via ${payoutReq.method.toUpperCase()} (${payoutReq.destinationLabel})`,
+  });
+
+  payoutReq.status = 'processed';
+  await payoutReq.save();
+
+  await recordAuditLog({
+    adminId: params.adminId,
+    action: 'PROCESS_PAYOUT_REQUEST',
+    targetType: 'payout_request',
+    targetId: String(payoutReq._id),
+    details: {
+      driverId,
+      settlementId: String(settlement._id),
+      amountPaise,
+      mode: resolvedMode,
+      reference: params.reference,
+    },
+  });
+
+  return { payoutRequest: payoutReq, settlement };
+}
+
+export async function rejectPayoutRequestByAdmin(params: {
+  adminId: string;
+  requestId: string;
+  reason: string;
+}) {
+  const payoutReq = await PayoutRequestModel.findById(params.requestId);
+  if (!payoutReq) throw new AppError('Payout request not found', 404, 'NOT_FOUND');
+  if (payoutReq.status !== 'pending') {
+    throw new AppError(`Payout request is already ${payoutReq.status}`, 400, 'INVALID_STATUS');
+  }
+
+  payoutReq.status = 'cancelled';
+  payoutReq.note = params.reason.trim();
+  await payoutReq.save();
+
+  await recordAuditLog({
+    adminId: params.adminId,
+    action: 'REJECT_PAYOUT_REQUEST',
+    targetType: 'payout_request',
+    targetId: String(payoutReq._id),
+    details: { driverId: String(payoutReq.driverId), reason: params.reason },
+  });
+
+  await notifyUser({
+    userId: String(payoutReq.driverId),
+    title: 'Payout Request Declined',
+    message: `Your payout request of ₹${(payoutReq.amountPaise / 100).toFixed(2)} was declined: ${params.reason}`,
+    type: 'settlement',
+  });
+
+  return payoutReq;
 }
 
 export async function broadcastNotice(params: {
@@ -480,6 +867,8 @@ export async function getDashboardStats() {
     totalBookings,
     pendingApprovals,
     failedPayments,
+    refundPendingCount,
+    pendingPayoutRequests,
     activeDrivers,
     totalCustomers,
     statusCounts,
@@ -489,12 +878,15 @@ export async function getDashboardStats() {
     unsettledLedgers,
     allDrivers,
   ] = await Promise.all([
-    BookingModel.countDocuments(),
+    BookingModel.countDocuments({ status: { $ne: 'PENDING_PAYMENT' } }),
     DriverProfileModel.countDocuments({ status: 'pending' }),
     PaymentModel.countDocuments({ status: 'failed' }),
+    PaymentModel.countDocuments({ status: 'refund_pending' }),
+    PayoutRequestModel.countDocuments({ status: 'pending' }),
     DriverProfileModel.countDocuments({ status: 'approved' }),
     UserModel.countDocuments({ role: 'customer' }),
     BookingModel.aggregate<{ _id: string; count: number }>([
+      { $match: { status: { $ne: 'PENDING_PAYMENT' } } },
       { $group: { _id: '$status', count: { $sum: 1 } } },
     ]),
     BookingModel.find({ status: { $in: ['PAID', 'SETTLED'] } })
@@ -512,7 +904,13 @@ export async function getDashboardStats() {
     DriverProfileModel.find().select('userId').lean(),
   ]);
 
-  const netSettlementDuePaise = unsettledLedgers.reduce((sum, l) => sum + l.amountDuePaise, 0);
+  let adminPayableToDriverPaise = 0;
+  let driverPayableToAdminPaise = 0;
+  for (const row of unsettledLedgers) {
+    if (row.amountDuePaise > 0) adminPayableToDriverPaise += row.amountDuePaise;
+    else if (row.amountDuePaise < 0) driverPayableToAdminPaise += Math.abs(row.amountDuePaise);
+  }
+  const netSettlementDuePaise = adminPayableToDriverPaise - driverPayableToAdminPaise;
   const grossCollectionPaise = Math.max(
     0,
     (paidAdvances[0]?.total ?? 0) - (refundedPayments[0]?.total ?? 0),
@@ -543,9 +941,13 @@ export async function getDashboardStats() {
     totalBookings,
     pendingApprovals,
     failedPayments,
+    refundPendingCount,
+    pendingPayoutRequests,
     grossCollectionPaise,
     platformMarkupPaise,
     netSettlementDuePaise,
+    adminPayableToDriverPaise,
+    driverPayableToAdminPaise,
     activeDrivers,
     totalDrivers: allDrivers.length,
     totalCustomers,

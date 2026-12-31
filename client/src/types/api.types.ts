@@ -201,6 +201,7 @@ export interface Booking {
   liveLocationUpdatedAt?: string;
   rejectionReason?: string;
   cancellationReason?: string;
+  cancelledBy?: 'customer' | 'admin' | 'system';
   payments?: Payment[];
   review?: { _id: string; rating: number; comment?: string } | null;
   createdAt: string;
@@ -232,6 +233,25 @@ export interface PayoutRequest {
   note?: string;
   status: 'pending' | 'processed' | 'cancelled';
   createdAt: string;
+}
+
+export interface AdminPayoutRequest extends PayoutRequest {
+  driverUser?: {
+    _id: string;
+    name: string;
+    phone?: string;
+    email?: string;
+  } | null;
+  driverProfileId: string;
+  upiId?: string;
+  photoPath?: string;
+  bankDetails?: {
+    accountHolderName: string;
+    bankName: string;
+    ifscCode: string;
+    accountNumberMasked: string;
+  };
+  currentNetDuePaise: number;
 }
 
 export interface Settlement {
@@ -296,9 +316,13 @@ export interface DashboardStats {
   totalBookings: number;
   pendingApprovals: number;
   failedPayments: number;
+  refundPendingCount?: number;
+  pendingPayoutRequests?: number;
   grossCollectionPaise: number;
   platformMarkupPaise: number;
   netSettlementDuePaise: number;
+  adminPayableToDriverPaise?: number;
+  driverPayableToAdminPaise?: number;
   activeDrivers: number;
   totalDrivers: number;
   totalCustomers: number;
