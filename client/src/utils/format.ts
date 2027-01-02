@@ -77,6 +77,10 @@ export const STATUS_META: Record<string, { label: string; className: string }> =
     label: 'Approved',
     className: 'border-[#1E7F4F]/30 bg-[#1E7F4F]/10 text-[#1E7F4F]',
   },
+  verified: {
+    label: 'Verified',
+    className: 'border-[#1E7F4F]/30 bg-[#1E7F4F]/10 text-[#1E7F4F]',
+  },
   rejected: {
     label: 'Rejected',
     className: 'border-[#B3261E]/30 bg-[#B3261E]/10 text-[#B3261E]',

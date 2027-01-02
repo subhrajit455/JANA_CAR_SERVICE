@@ -1,5 +1,8 @@
 import { z } from 'zod';
 import {
+  BALANCE_PAYMENT_MODES,
+  BOOKING_STATUSES,
+  DOCUMENT_VERIFICATION_STATUSES,
   MARKUP_TYPES,
   SETTLEMENT_DIRECTIONS,
   SETTLEMENT_MODES,
@@ -92,3 +95,39 @@ export const adminProcessPayoutRequestSchema = z.object({
 export const adminRejectPayoutRequestSchema = z.object({
   reason: z.string().trim().min(3, 'Rejection reason is required').max(240),
 });
+
+export const adminUpdateBookingStatusSchema = z
+  .object({
+    status: z.enum(BOOKING_STATUSES),
+    reason: z.string().trim().min(3, 'Reason must be at least 3 characters').optional(),
+    balanceMode: z.enum(BALANCE_PAYMENT_MODES).optional(),
+  })
+  .superRefine((val, ctx) => {
+    if (['CANCELLED', 'REJECTED', 'REFUNDED'].includes(val.status) && !val.reason) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['reason'],
+        message: `Reason is required when changing booking status to ${val.status}`,
+      });
+    }
+  });
+
+export const adminCancelBookingSchema = z.object({
+  reason: z.string().trim().min(3, 'Cancellation reason is required'),
+});
+
+export const adminUpdateDocumentStatusSchema = z
+  .object({
+    status: z.enum(DOCUMENT_VERIFICATION_STATUSES),
+    rejectionReason: z.string().trim().min(3, 'Rejection reason must be at least 3 characters').optional(),
+    reason: z.string().trim().min(3, 'Reason must be at least 3 characters').optional(),
+  })
+  .superRefine((val, ctx) => {
+    if (val.status === 'rejected' && !val.rejectionReason && !val.reason) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['rejectionReason'],
+        message: 'Rejection reason is required when marking a document as rejected',
+      });
+    }
+  });

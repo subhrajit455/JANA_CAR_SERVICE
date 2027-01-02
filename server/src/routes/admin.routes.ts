@@ -5,12 +5,15 @@ import { validateBody } from '../middlewares/validate.middleware.js';
 import { asyncHandler } from '../utils/async-handler.util.js';
 import {
   adminBroadcastSchema,
+  adminCancelBookingSchema,
   adminCreateDriverSchema,
   adminProcessPayoutRequestSchema,
   adminPublishTermsSchema,
   adminRejectDriverSchema,
   adminRejectPayoutRequestSchema,
   adminSettlementSchema,
+  adminUpdateBookingStatusSchema,
+  adminUpdateDocumentStatusSchema,
   adminUpdateDriverSchema,
   adminUpdateSettingsSchema,
 } from '../validators/admin.validator.js';
@@ -43,6 +46,15 @@ router.post(
 router.post('/drivers/:driverId/activate', asyncHandler(adminController.activateDriver));
 router.post('/drivers/:driverId/deactivate', asyncHandler(adminController.deactivateDriver));
 router.get('/drivers/:driverId/ledger', asyncHandler(adminController.getDriverLedger));
+router.get('/drivers/:driverId/bookings', asyncHandler(adminController.getDriverBookings));
+router.get('/drivers/:driverId/payments', asyncHandler(adminController.getDriverPayments));
+router.get('/drivers/:driverId/documents', asyncHandler(adminController.getDriverDocuments));
+router.patch(
+  '/drivers/:driverId/documents/:documentId',
+  validateBody(adminUpdateDocumentStatusSchema),
+  asyncHandler(adminController.updateDriverDocumentStatus),
+);
+router.get('/drivers/:driverId/earnings', asyncHandler(adminController.getDriverEarnings));
 
 router.get('/customers', asyncHandler(adminController.listCustomers));
 router.get('/customers/:customerId', asyncHandler(adminController.getCustomerDetails));
@@ -51,6 +63,18 @@ router.post('/customers/:customerId/unblock', asyncHandler(adminController.unblo
 
 router.get('/bookings', asyncHandler(adminController.listBookings));
 router.get('/bookings/:bookingId', asyncHandler(adminController.getBookingDetails));
+router.patch(
+  '/bookings/:bookingId/status',
+  validateBody(adminUpdateBookingStatusSchema),
+  asyncHandler(adminController.updateBookingStatus),
+);
+router.post(
+  '/bookings/:bookingId/cancel',
+  validateBody(adminCancelBookingSchema),
+  asyncHandler(adminController.cancelBooking),
+);
+router.get('/bookings/:bookingId/payments', asyncHandler(adminController.getBookingPayments));
+router.get('/bookings/:bookingId/ledger', asyncHandler(adminController.getBookingLedger));
 router.get('/payments', asyncHandler(adminController.listPayments));
 
 router.get('/settlements', asyncHandler(adminController.listSettlements));

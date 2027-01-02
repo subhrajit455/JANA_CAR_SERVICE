@@ -330,3 +330,156 @@ export interface DashboardStats {
   dailyRevenue: Array<{ date: string; grossPaise: number; markupPaise: number }>;
   monthlyRevenue: Array<{ month: string; grossPaise: number; markupPaise: number }>;
 }
+
+export type DriverDocumentKey = 'aadhaar' | 'pan' | 'licence' | 'photo';
+export type DocumentVerificationStatus = 'pending' | 'verified' | 'rejected';
+
+export interface PaymentSummary {
+  advancePaidPaise: number;
+  balancePaidPaise: number;
+  refundedPaise: number;
+  refundPendingPaise: number;
+  netCollectedPaise: number;
+}
+
+export interface AdminAuditLogItem {
+  _id: string;
+  action: string;
+  targetType: string;
+  details?: Record<string, unknown>;
+  adminId?: { _id?: string; name: string; email?: string };
+  createdAt: string;
+}
+
+export interface AdminBookingDetails extends Booking {
+  driverProfile?: Pick<
+    DriverProfile,
+    'userId' | 'photoPath' | 'licenceNumber' | 'licenceExpiry' | 'ratingAvg' | 'ratingCount' | 'upiId'
+  > | null;
+  ledgerEntry?:
+    | (LedgerEntry & {
+        settlementId?:
+          | string
+          | Pick<
+              Settlement,
+              '_id' | 'direction' | 'amountPaise' | 'mode' | 'reference' | 'settledDate' | 'note'
+            >;
+      })
+    | null;
+  auditLogs?: AdminAuditLogItem[];
+}
+
+export interface AdminBookingPaymentsPayload {
+  bookingId: string;
+  bookingCode: string;
+  bookingStatus: BookingStatus;
+  summary: PaymentSummary;
+  payments: Payment[];
+}
+
+export interface AdminBookingLedgerPayload {
+  bookingId: string;
+  bookingCode: string;
+  bookingStatus: BookingStatus;
+  financials: {
+    tripType: TripType;
+    bookedHours: number;
+    extraHours: number;
+    driverChargePaise: number;
+    markupPaise: number;
+    totalPaise: number;
+    extraHourRatePaise: number;
+    extraChargePaise: number;
+    advancePercent: number;
+    advancePaise: number;
+    balancePaise: number;
+    balanceMode: 'qr' | 'cash' | null;
+    amountDuePaise: number;
+    refundAmountPaise: number;
+  };
+  ledgerEntry:
+    | (LedgerEntry & {
+        createdBy?: { _id?: string; name: string; role?: string };
+      })
+    | null;
+  settlement: Pick<
+    Settlement,
+    '_id' | 'direction' | 'amountPaise' | 'mode' | 'reference' | 'settledDate' | 'note'
+  > | null;
+}
+
+export interface AdminDriverBookingsPayload {
+  driverId: string;
+  driverName: string;
+  totalBookings: number;
+  bookings: Booking[];
+}
+
+export interface AdminDriverPaymentsPayload {
+  driverId: string;
+  driverName: string;
+  summary: PaymentSummary;
+  payments: Payment[];
+}
+
+export interface AdminDriverDocument {
+  documentId: DriverDocumentKey;
+  label: string;
+  filename: string;
+  url: string;
+  status: DocumentVerificationStatus;
+  rejectionReason: string | null;
+  reviewedBy: { _id: string; name: string } | string | null;
+  reviewedAt: string | null;
+  meta: {
+    aadhaarMasked?: string;
+    panMasked?: string;
+    licenceNumber?: string;
+    licenceExpiry?: string;
+  };
+}
+
+export interface AdminDriverDocumentsPayload {
+  driverId: string;
+  driverName: string;
+  driverStatus: DriverStatus;
+  documents: AdminDriverDocument[];
+}
+
+export interface AdminDriverEarningsPayload {
+  driverId: string;
+  driverName: string;
+  driverStatus: DriverStatus;
+  ratingAvg: number;
+  ratingCount: number;
+  tripCounts: {
+    totalTrips: number;
+    completedTrips: number;
+    activeTrips: number;
+    cancelledTrips: number;
+  };
+  earnings: {
+    driverChargePaise: number;
+    extraChargePaise: number;
+    grossDriverEarningsPaise: number;
+    platformMarkupPaise: number;
+    totalCustomerPaidPaise: number;
+  };
+  ledgerSummary: {
+    unsettledNetDuePaise: number;
+    settledNetDuePaise: number;
+    adminToDriverSettledPaise: number;
+    driverToAdminSettledPaise: number;
+  };
+  byTripType: Array<{
+    tripType: string;
+    trips: number;
+    grossDriverEarningsPaise: number;
+  }>;
+  monthlyBreakdown: Array<{
+    month: string;
+    trips: number;
+    grossDriverEarningsPaise: number;
+    extraChargePaise: number;
+  }>;
+}

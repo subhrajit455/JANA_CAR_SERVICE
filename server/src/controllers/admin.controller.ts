@@ -1,5 +1,12 @@
 import type { Request, Response } from 'express';
-import type { SettlementDirection, SettlementMode, TermsAudience } from '../constants/enums.js';
+import type {
+  BalancePaymentMode,
+  BookingStatus,
+  DocumentVerificationStatus,
+  SettlementDirection,
+  SettlementMode,
+  TermsAudience,
+} from '../constants/enums.js';
 import * as adminService from '../services/admin.service.js';
 import * as ledgerService from '../services/ledger.service.js';
 import * as settingsService from '../services/settings.service.js';
@@ -119,13 +126,45 @@ export async function listBookings(req: Request, res: Response): Promise<Respons
 }
 
 export async function getBookingDetails(req: Request, res: Response): Promise<Response> {
-  const details = await adminService.getBookingDetailsForAdmin(
-    req.user!.userId,
-    String(req.params.bookingId),
-  );
+  const details = await adminService.getBookingDetailsForAdmin(String(req.params.bookingId));
   return sendSuccess(res, details);
 }
 
+export async function updateBookingStatus(req: Request, res: Response): Promise<Response> {
+  const { status, reason, balanceMode } = req.body as {
+    status: BookingStatus;
+    reason?: string;
+    balanceMode?: BalancePaymentMode;
+  };
+  const updated = await adminService.updateBookingStatusByAdmin({
+    adminId: req.user!.userId,
+    bookingId: String(req.params.bookingId),
+    status,
+    reason,
+    balanceMode,
+  });
+  return sendSuccess(res, updated);
+}
+
+export async function cancelBooking(req: Request, res: Response): Promise<Response> {
+  const { reason } = req.body as { reason: string };
+  const booking = await adminService.cancelBookingByAdmin(
+    req.user!.userId,
+    String(req.params.bookingId),
+    reason,
+  );
+  return sendSuccess(res, booking);
+}
+
+export async function getBookingPayments(req: Request, res: Response): Promise<Response> {
+  const payments = await adminService.getBookingPaymentsForAdmin(String(req.params.bookingId));
+  return sendSuccess(res, payments);
+}
+
+export async function getBookingLedger(req: Request, res: Response): Promise<Response> {
+  const ledger = await adminService.getBookingLedgerForAdmin(String(req.params.bookingId));
+  return sendSuccess(res, ledger);
+}
 export async function listPayments(req: Request, res: Response): Promise<Response> {
   const payments = await adminService.listPaymentsForAdmin({
     status: typeof req.query.status === 'string' ? req.query.status : undefined,
@@ -144,6 +183,54 @@ export async function getDriverLedger(req: Request, res: Response): Promise<Resp
     to,
   });
   return sendSuccess(res, ledger);
+}
+
+export async function getDriverBookings(req: Request, res: Response): Promise<Response> {
+  const data = await adminService.getDriverBookingsForAdmin(String(req.params.driverId), {
+    status: typeof req.query.status === 'string' ? req.query.status : undefined,
+    from: typeof req.query.from === 'string' ? req.query.from : undefined,
+    to: typeof req.query.to === 'string' ? req.query.to : undefined,
+  });
+  return sendSuccess(res, data);
+}
+
+export async function getDriverPayments(req: Request, res: Response): Promise<Response> {
+  const data = await adminService.getDriverPaymentsForAdmin(String(req.params.driverId), {
+    status: typeof req.query.status === 'string' ? req.query.status : undefined,
+    type: typeof req.query.type === 'string' ? req.query.type : undefined,
+    from: typeof req.query.from === 'string' ? req.query.from : undefined,
+    to: typeof req.query.to === 'string' ? req.query.to : undefined,
+  });
+  return sendSuccess(res, data);
+}
+
+export async function getDriverDocuments(req: Request, res: Response): Promise<Response> {
+  const data = await adminService.getDriverDocumentsForAdmin(String(req.params.driverId));
+  return sendSuccess(res, data);
+}
+
+export async function updateDriverDocumentStatus(req: Request, res: Response): Promise<Response> {
+  const { status, rejectionReason, reason } = req.body as {
+    status: DocumentVerificationStatus;
+    rejectionReason?: string;
+    reason?: string;
+  };
+  const data = await adminService.updateDriverDocumentStatusByAdmin({
+    adminId: req.user!.userId,
+    driverId: String(req.params.driverId),
+    documentId: String(req.params.documentId),
+    status,
+    rejectionReason: rejectionReason ?? reason,
+  });
+  return sendSuccess(res, data);
+}
+
+export async function getDriverEarnings(req: Request, res: Response): Promise<Response> {
+  const data = await adminService.getDriverEarningsForAdmin(String(req.params.driverId), {
+    from: typeof req.query.from === 'string' ? req.query.from : undefined,
+    to: typeof req.query.to === 'string' ? req.query.to : undefined,
+  });
+  return sendSuccess(res, data);
 }
 
 export async function listSettlements(req: Request, res: Response): Promise<Response> {

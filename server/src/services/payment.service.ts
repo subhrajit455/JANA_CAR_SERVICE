@@ -9,6 +9,85 @@ import { assertValidTransition, generateOtpCode } from './booking.service.js';
 import { notifyAdmins, notifyUser } from './notification.service.js';
 import { getPlatformSettings } from './settings.service.js';
 
+function parseRazorpayErrorMessage(rawText: string): string {
+  const trimmed = rawText.trim();
+  if (!trimmed) return 'Payment gateway request failed';
+
+  try {
+    const parsed = JSON.parse(trimmed) as {
+      error?: { description?: string; reason?: string; code?: string };
+      message?: string;
+    };
+    const desc = parsed.error?.description?.trim() || parsed.message?.trim();
+    const reason =
+      parsed.error?.reason && parsed.error.reason !== 'NA'
+        ? parsed.error.reason.replace(/_/g, ' ').trim()
+        : '';
+
+    if (desc) {
+      const normalizedDesc = desc.charAt(0).toUpperCase() + desc.slice(1);
+      return reason ? `${normalizedDesc} (${reason})` : normalizedDesc;
+    }
+    if (reason) {
+      return reason.charAt(0).toUpperCase() + reason.slice(1);
+    }
+  } catch {
+    // Plain text error fallback
+  }
+
+  return trimmed.length > 140 ? `${trimmed.slice(0, 140)}...` : trimmed;
+}
+
+async function requestRazorpayRefund(params: {
+  paymentId: string;
+  amountPaise: number;
+  reason: string;
+  bookingCode: string;
+}): Promise<{ ok: true; refundId: string } | { ok: false; errorMessage: string }> {
+  if (!ENV.RAZORPAY_KEY_ID || !ENV.RAZORPAY_KEY_SECRET) {
+    return {
+      ok: false,
+      errorMessage: 'Razorpay credentials are not configured',
+    };
+  }
+
+  const auth = Buffer.from(`${ENV.RAZORPAY_KEY_ID}:${ENV.RAZORPAY_KEY_SECRET}`).toString('base64');
+  try {
+    const res = await fetch(
+      `https://api.razorpay.com/v1/payments/${encodeURIComponent(params.paymentId)}/refund`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Basic ${auth}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          amount: Math.round(params.amountPaise),
+          speed: 'normal',
+          notes: {
+            reason: params.reason.slice(0, 200),
+            bookingCode: params.bookingCode,
+          },
+        }),
+      },
+    );
+
+    if (res.ok) {
+      const json = (await res.json()) as { id: string };
+      return { ok: true, refundId: json.id };
+    }
+
+    const rawError = await res.text();
+    console.warn(`[Razorpay Refund Failed] ${params.bookingCode}: ${rawError}`);
+    return { ok: false, errorMessage: parseRazorpayErrorMessage(rawError) };
+  } catch (err) {
+    return {
+      ok: false,
+      errorMessage: err instanceof Error ? err.message : 'Unable to reach Razorpay refund service',
+    };
+  }
+}
+
 export async function createAdvanceOrder(customerId: string, bookingId: string) {
   const booking = await BookingModel.findOne({ _id: bookingId, customerId });
   if (!booking) throw new AppError('Booking not found', 404, 'NOT_FOUND');
@@ -49,7 +128,11 @@ export async function createAdvanceOrder(customerId: string, bookingId: string) 
       });
       if (!res.ok) {
         const text = await res.text();
-        throw new AppError(`Razorpay order creation failed: ${text}`, 502, 'RAZORPAY_ERROR');
+        throw new AppError(
+          `Razorpay order creation failed: ${parseRazorpayErrorMessage(text)}`,
+          502,
+          'RAZORPAY_ERROR',
+        );
       }
       const json = (await res.json()) as { id: string };
       orderId = json.id;
@@ -170,7 +253,9 @@ async function processAdvancePaymentEvent(params: {
   let otpCode = '';
   let duplicate = false;
   let notifyFailure = false;
-  const resolvedFailureReason = params.failureReason || 'Payment declined or cancelled';
+  const resolvedFailureReason = params.failureReason
+    ? parseRazorpayErrorMessage(params.failureReason)
+    : 'Payment declined or cancelled';
 
   try {
     session.startTransaction();
@@ -433,34 +518,18 @@ export async function refundAdvancePayment(params: {
   let failureReason: string | undefined;
 
   if (ENV.PAYMENT_PROVIDER === 'razorpay' && params.booking.razorpayPaymentId) {
-    const auth = Buffer.from(`${ENV.RAZORPAY_KEY_ID}:${ENV.RAZORPAY_KEY_SECRET}`).toString('base64');
-    try {
-      const res = await fetch(
-        `https://api.razorpay.com/v1/payments/${params.booking.razorpayPaymentId}/refund`,
-        {
-          method: 'POST',
-          headers: {
-            Authorization: `Basic ${auth}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({
-            amount: params.amountPaise,
-            notes: { reason: params.reason, bookingCode: params.booking.bookingCode },
-          }),
-        },
-      );
-      if (res.ok) {
-        const json = (await res.json()) as { id: string };
-        providerRefundId = json.id;
-      } else {
-        providerRefundId = undefined;
-        refundStatus = 'refund_pending';
-        failureReason = await res.text();
-      }
-    } catch (err) {
+    const result = await requestRazorpayRefund({
+      paymentId: params.booking.razorpayPaymentId,
+      amountPaise: params.amountPaise,
+      reason: params.reason,
+      bookingCode: params.booking.bookingCode,
+    });
+    if (result.ok) {
+      providerRefundId = result.refundId;
+    } else {
       providerRefundId = undefined;
       refundStatus = 'refund_pending';
-      failureReason = err instanceof Error ? err.message : 'Razorpay refund API error';
+      failureReason = result.errorMessage;
     }
   }
 
@@ -489,7 +558,7 @@ export async function refundAdvancePayment(params: {
   if (refundStatus === 'refund_pending') {
     await notifyAdmins({
       title: 'Refund Action Required',
-      message: `Automatic Razorpay refund for ${params.booking.bookingCode} failed (${failureReason ?? 'API error'}). Please process manually.`,
+      message: `Automatic Razorpay refund for ${params.booking.bookingCode} could not be completed (${failureReason ?? 'gateway error'}). Please retry or mark refunded in Payments.`,
       type: 'failed_payment',
       bookingId: String(params.booking._id),
     });
@@ -541,32 +610,22 @@ export async function retryRefundByAdmin(adminId: string, paymentId: string) {
 
   let providerRefundId: string | undefined = `rfnd_mock_${crypto.randomBytes(5).toString('hex')}`;
   if (ENV.PAYMENT_PROVIDER === 'razorpay' && booking.razorpayPaymentId) {
-    const auth = Buffer.from(`${ENV.RAZORPAY_KEY_ID}:${ENV.RAZORPAY_KEY_SECRET}`).toString('base64');
-    const res = await fetch(
-      `https://api.razorpay.com/v1/payments/${booking.razorpayPaymentId}/refund`,
-      {
-        method: 'POST',
-        headers: {
-          Authorization: `Basic ${auth}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          amount: payment.amountPaise,
-          notes: {
-            reason: booking.cancellationReason || booking.rejectionReason || 'Admin retry refund',
-            bookingCode: booking.bookingCode,
-          },
-        }),
-      },
-    );
-    if (!res.ok) {
-      const errorText = await res.text();
-      payment.failureReason = errorText;
+    const result = await requestRazorpayRefund({
+      paymentId: booking.razorpayPaymentId,
+      amountPaise: payment.amountPaise,
+      reason: booking.cancellationReason || booking.rejectionReason || 'Admin retry refund',
+      bookingCode: booking.bookingCode,
+    });
+    if (!result.ok) {
+      payment.failureReason = result.errorMessage;
       await payment.save();
-      throw new AppError(`Razorpay refund retry failed: ${errorText}`, 502, 'RAZORPAY_REFUND_FAILED');
+      throw new AppError(
+        `Razorpay refund retry failed: ${result.errorMessage}`,
+        502,
+        'RAZORPAY_REFUND_FAILED',
+      );
     }
-    const json = (await res.json()) as { id: string };
-    providerRefundId = json.id;
+    providerRefundId = result.refundId;
   }
 
   payment.status = 'refunded';

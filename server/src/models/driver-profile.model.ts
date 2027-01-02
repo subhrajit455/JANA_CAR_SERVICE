@@ -1,5 +1,11 @@
 import mongoose, { Schema, type Document, type Types } from 'mongoose';
-import { DRIVER_STATUSES, type DriverStatus } from '../constants/enums.js';
+import {
+  DOCUMENT_VERIFICATION_STATUSES,
+  DRIVER_STATUSES,
+  type DocumentVerificationStatus,
+  type DriverDocumentKey,
+  type DriverStatus,
+} from '../constants/enums.js';
 import type { GeoPoint } from '../types/common.types.js';
 
 export interface IDriverAddress {
@@ -26,6 +32,16 @@ export interface IDriverBankDetails {
   accountNumberMasked: string;
 }
 
+export interface IDocumentVerificationEntry {
+  status: DocumentVerificationStatus;
+  rejectionReason?: string;
+  reviewedBy?: Types.ObjectId;
+  reviewedAt?: Date;
+}
+
+export type IDriverDocumentVerifications = Partial<
+  Record<DriverDocumentKey, IDocumentVerificationEntry>
+>;
 export interface IDriverProfile extends Document {
   userId: Types.ObjectId;
   dob: Date;
@@ -37,6 +53,7 @@ export interface IDriverProfile extends Document {
   licenceNumber: string;
   licenceExpiry: Date;
   documents: IDriverDocuments;
+  documentVerifications?: IDriverDocumentVerifications;
   address: IDriverAddress;
   location: GeoPoint;
   upiId: string;
@@ -55,6 +72,16 @@ export interface IDriverProfile extends Document {
   updatedAt: Date;
 }
 
+const documentVerificationEntrySchema = new Schema<IDocumentVerificationEntry>(
+  {
+    status: { type: String, enum: DOCUMENT_VERIFICATION_STATUSES, default: 'pending' },
+    rejectionReason: { type: String, trim: true },
+    reviewedBy: { type: Schema.Types.ObjectId, ref: 'User' },
+    reviewedAt: { type: Date },
+  },
+  { _id: false },
+);
+
 const driverProfileSchema = new Schema<IDriverProfile>(
   {
     userId: { type: Schema.Types.ObjectId, ref: 'User', required: true, unique: true },
@@ -70,6 +97,12 @@ const driverProfileSchema = new Schema<IDriverProfile>(
       aadhaarDocPath: { type: String, required: true },
       panDocPath: { type: String, required: true },
       licenceDocPath: { type: String, required: true },
+    },
+    documentVerifications: {
+      aadhaar: { type: documentVerificationEntrySchema },
+      pan: { type: documentVerificationEntrySchema },
+      licence: { type: documentVerificationEntrySchema },
+      photo: { type: documentVerificationEntrySchema },
     },
     address: {
       house: { type: String, required: true, trim: true },

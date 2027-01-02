@@ -60,6 +60,12 @@ export type TransmissionType = (typeof TRANSMISSION_TYPES)[number];
 export const WHATSAPP_STATUSES = ['mocked', 'sent', 'failed'] as const;
 export type WhatsAppStatus = (typeof WHATSAPP_STATUSES)[number];
 
+export const DRIVER_DOCUMENT_KEYS = ['aadhaar', 'pan', 'licence', 'photo'] as const;
+export type DriverDocumentKey = (typeof DRIVER_DOCUMENT_KEYS)[number];
+
+export const DOCUMENT_VERIFICATION_STATUSES = ['pending', 'verified', 'rejected'] as const;
+export type DocumentVerificationStatus = (typeof DOCUMENT_VERIFICATION_STATUSES)[number];
+
 export const BOOKING_BUFFER_MINUTES = 30;
 export const SINGLE_TRIP_WINDOW_HOURS = 2;
 export const ROUND_TRIP_WINDOW_HOURS = 4;
